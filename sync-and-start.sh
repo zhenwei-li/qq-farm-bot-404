@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # 一键同步上游（只读）+ 推送到自己的 fork + 启动 Docker。
+# 部署模式（--deploy / -d / --server）：跳过 push，从 origin（公开 fork）拉取最新代码并启动 Docker，
+# 适用于没有（也不需要）Git 写凭据的部署机（iStoreOS / OpenWrt / busybox）。
+# 公开仓库的 git fetch 是匿名读操作，无需凭据；push 才需要写凭据，而部署模式不 push。
 #
 # 安全原则：
 #   1. upstream 永远只是 fetch 来源，任何情况下都不会向 upstream push。
-#   2. 唯一允许的 push 目标是 $ORIGIN（用户自己的 fork）。
-#   3. 只有 fetch + merge + push 全部成功，才会启动容器，避免本地与线上版本不一致。
+#   2. 默认模式唯一允许的 push 目标是 ${ORIGIN}（用户自己的 fork）；部署模式下不 push。
+#   3. 默认模式下，只有 fetch + merge + push 全部成功才会启动容器，避免本地与线上版本不一致；
+#      部署模式下，只有 fetch + merge 全部成功才启动容器。
 #   4. 合并冲突立即 abort 并停止，不 push、不启动 Docker。
 
 set -Eeuo pipefail
@@ -16,9 +20,18 @@ UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/muyuewang/qq-farm-bot-404}"
 UPSTREAM_REF="${UPSTREAM_REF:-upstream/main}"
 BRANCH="${BRANCH:-main}"
 ORIGIN="${ORIGIN:-origin}"
+SYNC_SOURCE="${SYNC_SOURCE:-origin}"
 
 DRY_RUN=0
+DEPLOY=0
+DEPLOY_ARG=""
 PRE_MERGE_HEAD=""
+
+# 拉取源 / 合并来源：默认模式固定 upstream；部署模式默认 origin（公开 fork，匿名可读）。
+# NEEDS_UPSTREAM 决定是否配置与校验 upstream 远端，默认模式恒为 1。
+SYNC_REMOTE="upstream"
+SYNC_REF="$UPSTREAM_REF"
+NEEDS_UPSTREAM=1
 
 # ---- 颜色输出：仅当 stderr 是 TTY 时启用，避免转义码污染日志 --------------
 if [[ -t 2 ]] && command -v tput >/dev/null 2>&1; then
@@ -55,16 +68,26 @@ usage() {
   5. git push origin main（只推自己的 fork）
   6. bash ./compose.sh up -d --build
 
+部署模式（--deploy / -d / --server）：适用于无 Git 写凭据的部署机，跳过 push
+  1. 校验项目根目录 / 工作区干净 / 当前分支
+  2. 跳过 upstream remote 配置（不依赖 upstream）
+  3. git fetch origin（公开 fork，匿名读，无需凭据）
+  4. git merge --no-edit origin/main（冲突则 abort 并停止）
+  5. bash ./compose.sh up -d --build
+  说明：不执行 git push；默认从 origin(fork) 拉取，可用 SYNC_SOURCE=upstream 切换。
+
 选项:
   -h, --help            显示本帮助
   -c, --check, --dry-run 仅做前置检查并打印将要执行的命令，不修改仓库、
                         不 fetch、不 push、不启动容器（安全审查用）
+  -d, --deploy, --server 部署机模式：从 origin(fork) 拉取最新代码并启动，不 push
 
 可用同名环境变量覆盖配置:
   UPSTREAM_URL  上游地址（默认 https://github.com/muyuewang/qq-farm-bot-404）
-  UPSTREAM_REF  合并来源（默认 upstream/main）
+  UPSTREAM_REF  合并来源（默认 upstream/main；SYNC_SOURCE=upstream 时部署模式也用它）
   BRANCH        目标分支（默认 main）
-  ORIGIN        推送目标远端（默认 origin）
+  ORIGIN        推送目标远端（默认 origin；部署模式下作为拉取来源）
+  SYNC_SOURCE   部署模式拉取源：origin（默认）| upstream
 
 安全约束: upstream 仅作为只读来源，脚本中不存在任何向 upstream 的 push。
 EOF
@@ -89,6 +112,9 @@ while (($# > 0)); do
     -c|--check|--dry-run|-n)
       DRY_RUN=1
       ;;
+    -d|--deploy|--server)
+      DEPLOY=1
+      ;;
     *)
       printf '%s[错误]%s 未知参数：%s\n' "$RED" "$RESET" "$1" >&2
       usage >&2
@@ -97,6 +123,26 @@ while (($# > 0)); do
   esac
   shift
 done
+
+# ---- 按模式确定拉取源（任何仓库操作之前完成） ------------------------------
+if [[ "$DEPLOY" -eq 1 ]]; then
+  DEPLOY_ARG=" --deploy"
+  case "$SYNC_SOURCE" in
+    origin)
+      SYNC_REMOTE="$ORIGIN"
+      SYNC_REF="${ORIGIN}/${BRANCH}"
+      NEEDS_UPSTREAM=0
+      ;;
+    upstream)
+      SYNC_REMOTE="upstream"
+      SYNC_REF="$UPSTREAM_REF"
+      NEEDS_UPSTREAM=1
+      ;;
+    *)
+      die "SYNC_SOURCE 只能是 origin 或 upstream，当前值：$SYNC_SOURCE"
+      ;;
+  esac
+fi
 
 # ---- 前置检查 --------------------------------------------------------------
 step "检查运行环境..."
@@ -144,79 +190,124 @@ CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   || die "当前分支为 ${CURRENT_BRANCH}，目标分支为 ${BRANCH}；请先执行 git checkout ${BRANCH}。"
 
 ORIGIN_URL="$(git remote get-url "$ORIGIN" 2>/dev/null || true)"
-[[ -n "$ORIGIN_URL" ]] || die "未配置推送目标远端 ${ORIGIN}，无法 push。"
-
-[[ -n "$UPSTREAM_URL" ]] || die "UPSTREAM_URL 不能为空。"
-[[ "$UPSTREAM_URL" != "$ORIGIN_URL" ]] \
-  || die "UPSTREAM_URL 与 $ORIGIN 地址相同，请检查配置后重试。"
-
-# 只读地探测 upstream 远端当前状态，据此决定 add / set-url / skip。
-UPSTREAM_CURRENT_URL="$(git remote get-url upstream 2>/dev/null || true)"
-UPSTREAM_ACTION="skip"
-if [[ -z "$UPSTREAM_CURRENT_URL" ]]; then
-  UPSTREAM_ACTION="add"
-elif [[ "$UPSTREAM_CURRENT_URL" != "$UPSTREAM_URL" ]]; then
-  UPSTREAM_ACTION="set-url"
+if [[ -z "$ORIGIN_URL" ]]; then
+  if [[ "$DEPLOY" -eq 1 && "$NEEDS_UPSTREAM" -eq 0 ]]; then
+    die "未配置拉取源远端 ${ORIGIN}，无法继续。"
+  elif [[ "$DEPLOY" -eq 1 ]]; then
+    die "未配置远端 ${ORIGIN}，无法校验 origin 与 upstream 地址不同。"
+  else
+    die "未配置推送目标远端 ${ORIGIN}，无法 push。"
+  fi
 fi
 
+# 仅在使用 upstream 时才校验其配置；部署模式从 origin 拉取时无需 upstream。
+if [[ "$NEEDS_UPSTREAM" -eq 1 ]]; then
+  [[ -n "$UPSTREAM_URL" ]] || die "UPSTREAM_URL 不能为空。"
+  [[ "$UPSTREAM_URL" != "$ORIGIN_URL" ]] \
+    || die "UPSTREAM_URL 与 $ORIGIN 地址相同，请检查配置后重试。"
+fi
+
+# 只读地探测 upstream 远端当前状态，据此决定 add / set-url / skip。
+# 部署模式从 origin 拉取时完全不碰 upstream。
 UPSTREAM_CMD=()
-case "$UPSTREAM_ACTION" in
-  add)     UPSTREAM_CMD=(git remote add upstream "$UPSTREAM_URL") ;;
-  set-url) UPSTREAM_CMD=(git remote set-url upstream "$UPSTREAM_URL") ;;
-esac
+if [[ "$NEEDS_UPSTREAM" -eq 1 ]]; then
+  UPSTREAM_CURRENT_URL="$(git remote get-url upstream 2>/dev/null || true)"
+  UPSTREAM_ACTION="skip"
+  if [[ -z "$UPSTREAM_CURRENT_URL" ]]; then
+    UPSTREAM_ACTION="add"
+  elif [[ "$UPSTREAM_CURRENT_URL" != "$UPSTREAM_URL" ]]; then
+    UPSTREAM_ACTION="set-url"
+  fi
+  case "$UPSTREAM_ACTION" in
+    add)     UPSTREAM_CMD=(git remote add upstream "$UPSTREAM_URL") ;;
+    set-url) UPSTREAM_CMD=(git remote set-url upstream "$UPSTREAM_URL") ;;
+  esac
+fi
 
 info "项目根目录：$SCRIPT_DIR"
 info "当前分支：${CURRENT_BRANCH}（工作区干净）"
-info "推送目标：$ORIGIN -> $ORIGIN_URL"
-info "上游来源：${UPSTREAM_URL}（只读，永不 push）"
+if [[ "$DEPLOY" -eq 1 ]]; then
+  info "运行模式：部署模式（--deploy），从 ${SYNC_REMOTE} 拉取，不 push。"
+  if [[ "$NEEDS_UPSTREAM" -eq 0 ]]; then
+    info "拉取来源：$SYNC_REMOTE -> ${ORIGIN_URL}（公开 fork，匿名只读）"
+  else
+    info "拉取来源：$SYNC_REMOTE -> ${UPSTREAM_URL}（只读，永不 push）"
+  fi
+else
+  info "推送目标：$ORIGIN -> $ORIGIN_URL"
+  info "上游来源：${UPSTREAM_URL}（只读，永不 push）"
+fi
 
 # ---- 检查 / dry-run 模式：只看不碰 ----------------------------------------
 if [[ "$DRY_RUN" -eq 1 ]]; then
   step "前置检查通过。以下为将要执行的命令（检查模式不会修改仓库、不 fetch、不 push、不启动容器）："
-  if ((${#UPSTREAM_CMD[@]} > 0)); then
+  if [[ "$NEEDS_UPSTREAM" -eq 0 ]]; then
+    printf '  1) （跳过）upstream 远端配置（部署模式从 %s 拉取，不依赖 upstream）。\n' "$SYNC_REMOTE"
+  elif ((${#UPSTREAM_CMD[@]} > 0)); then
     print_cmd 1 "${UPSTREAM_CMD[@]}"
   else
     printf '  1) （跳过）upstream 远端已存在且 URL 一致，无需配置。\n'
   fi
-  print_cmd 2 git fetch upstream
-  print_cmd 3 git merge --no-edit "$UPSTREAM_REF"
-  print_cmd 4 git push "$ORIGIN" "$BRANCH"
-  print_cmd 5 bash "$SCRIPT_DIR/compose.sh" up -d --build
+  print_cmd 2 git fetch "$SYNC_REMOTE"
+  print_cmd 3 git merge --no-edit "$SYNC_REF"
+  if [[ "$DEPLOY" -eq 1 ]]; then
+    print_cmd 4 bash "$SCRIPT_DIR/compose.sh" up -d --build
+  else
+    print_cmd 4 git push "$ORIGIN" "$BRANCH"
+    print_cmd 5 bash "$SCRIPT_DIR/compose.sh" up -d --build
+  fi
   printf '\n'
   info "安全约束："
   info "  - upstream 仅作为只读来源，脚本中不存在任何向 upstream 的 push。"
-  info "  - 只有 fetch + merge + push 全部成功后才会启动 Docker。"
-  info "  - 一旦合并冲突，立即 git merge --abort 并停止，不会 push / 启动容器。"
+  if [[ "$DEPLOY" -eq 1 ]]; then
+    info "  - 部署模式从 ${SYNC_REMOTE} 拉取（不 push），只有 fetch + merge 成功后才会启动 Docker。"
+    info "  - 一旦合并冲突，立即 git merge --abort 并停止，不启动容器。"
+  else
+    info "  - 只有 fetch + merge + push 全部成功后才会启动 Docker。"
+    info "  - 一旦合并冲突，立即 git merge --abort 并停止，不会 push / 启动容器。"
+  fi
   printf '\n'
-  info "真实执行：bash \"$SCRIPT_DIR/sync-and-start.sh\""
+  info "真实执行：bash \"$SCRIPT_DIR/sync-and-start.sh\"${DEPLOY_ARG}"
   exit 0
 fi
 
-# ---- 1. 幂等配置 upstream 远端 ---------------------------------------------
-step "配置 upstream 远端（只读来源）..."
-if ((${#UPSTREAM_CMD[@]} > 0)); then
-  "${UPSTREAM_CMD[@]}"
-  ok "upstream 远端已配置：$UPSTREAM_URL"
+# ---- 1. 幂等配置 upstream 远端（仅使用 upstream 时） -----------------------
+if [[ "$NEEDS_UPSTREAM" -eq 0 ]]; then
+  step "跳过 upstream 远端配置（部署模式从 ${SYNC_REMOTE} 拉取，不依赖 upstream）。"
 else
-  ok "upstream 远端已存在且 URL 一致，跳过配置。"
+  step "配置 upstream 远端（只读来源）..."
+  if ((${#UPSTREAM_CMD[@]} > 0)); then
+    "${UPSTREAM_CMD[@]}"
+    ok "upstream 远端已配置：$UPSTREAM_URL"
+  else
+    ok "upstream 远端已存在且 URL 一致，跳过配置。"
+  fi
 fi
 
-# ---- 2. fetch（上游只读） ---------------------------------------------------
-step "从 upstream 获取最新提交..."
-if ! git fetch upstream; then
-  die "git fetch upstream 失败，请检查网络或上游地址：$UPSTREAM_URL"
+# ---- 2. fetch（只读远端：默认 upstream；部署模式默认 origin） --------------
+step "从 ${SYNC_REMOTE} 获取最新提交..."
+if ! git fetch "$SYNC_REMOTE"; then
+  if [[ "$NEEDS_UPSTREAM" -eq 1 ]]; then
+    die "git fetch $SYNC_REMOTE 失败，请检查网络或上游地址：$UPSTREAM_URL"
+  else
+    die "git fetch $SYNC_REMOTE 失败，请检查网络或远端地址：$ORIGIN_URL"
+  fi
 fi
 ok "fetch 完成。"
 
-if ! git rev-parse --verify --quiet "${UPSTREAM_REF}^{commit}" >/dev/null; then
-  die "找不到合并来源 ${UPSTREAM_REF}，请检查 UPSTREAM_REF 或上游分支名。"
+if ! git rev-parse --verify --quiet "${SYNC_REF}^{commit}" >/dev/null; then
+  if [[ "$DEPLOY" -eq 1 ]]; then
+    die "找不到合并来源 ${SYNC_REF}，请检查拉取源与分支名。"
+  else
+    die "找不到合并来源 ${SYNC_REF}，请检查 UPSTREAM_REF 或上游分支名。"
+  fi
 fi
 
-# ---- 3. merge（记录合并前 HEAD，冲突即回滚） --------------------------------
+# ---- 3. merge（记录合并前 HEAD，冲突即回滚） -------------------------------
 PRE_MERGE_HEAD="$(git rev-parse HEAD)"
-step "合并 $UPSTREAM_REF 到 ${BRANCH}（策略：merge）..."
+step "合并 $SYNC_REF 到 ${BRANCH}（策略：merge）..."
 
-if ! git merge --no-edit "$UPSTREAM_REF"; then
+if ! git merge --no-edit "$SYNC_REF"; then
   printf '%s[错误]%s 合并失败或存在冲突，已中止后续步骤（不会 push，也不会启动 Docker）。\n' \
     "$RED" "$RESET" >&2
 
@@ -243,22 +334,30 @@ if ! git merge --no-edit "$UPSTREAM_REF"; then
     "  1) 查看状态：git status" \
     "  2) 解决冲突后提交：git add <文件> && git commit" \
     "  3) 或放弃合并：git merge --abort" \
-    "  4) 处理完成后重跑：bash \"$SCRIPT_DIR/sync-and-start.sh\"" >&2
+    "  4) 处理完成后重跑：bash \"$SCRIPT_DIR/sync-and-start.sh\"${DEPLOY_ARG}" >&2
   exit 1
 fi
 ok "合并完成（合并前 HEAD：${PRE_MERGE_HEAD:0:12}）。"
 
-# ---- 4. push：仅推到自己的 fork，失败则不启动 Docker -------------------------
-step "推送 $BRANCH 到 ${ORIGIN}（唯一允许的 push 目标）..."
-if ! git push "$ORIGIN" "$BRANCH"; then
-  die "推送到 $ORIGIN/$BRANCH 失败。本地代码尚未同步到你的 fork，因此不会启动 Docker（避免版本不一致）。请检查权限/网络后重跑本脚本；合并结果已保留在本地。"
+# ---- 4. push：仅推到自己的 fork，失败则不启动 Docker -----------------------
+if [[ "$DEPLOY" -eq 1 ]]; then
+  step "跳过 push（部署模式：部署机无 Git 写凭据，不向 ${ORIGIN} 推送）。"
+else
+  step "推送 $BRANCH 到 ${ORIGIN}（唯一允许的 push 目标）..."
+  if ! git push "$ORIGIN" "$BRANCH"; then
+    die "推送到 $ORIGIN/$BRANCH 失败。本地代码尚未同步到你的 fork，因此不会启动 Docker（避免版本不一致）。请检查权限/网络后重跑本脚本；合并结果已保留在本地。"
+  fi
+  ok "推送完成：$ORIGIN/$BRANCH"
 fi
-ok "推送完成：$ORIGIN/$BRANCH"
 
 # ---- 5. 通过 compose.sh 启动 Docker ----------------------------------------
 step "通过 compose.sh 启动 Docker（up -d --build）..."
 if ! bash "$SCRIPT_DIR/compose.sh" up -d --build; then
-  die "Docker 启动失败。代码同步已完成，可稍后手动重试：bash \"$SCRIPT_DIR/compose.sh\" up -d --build"
+  if [[ "$DEPLOY" -eq 1 ]]; then
+    die "Docker 启动失败。代码拉取已完成，可稍后手动重试：bash \"$SCRIPT_DIR/compose.sh\" up -d --build"
+  else
+    die "Docker 启动失败。代码同步已完成，可稍后手动重试：bash \"$SCRIPT_DIR/compose.sh\" up -d --build"
+  fi
 fi
 ok "Docker 容器已启动。"
 
@@ -267,7 +366,12 @@ ENV_PORT="$(sed -nE 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*([^#[:space:]]+
   "$SCRIPT_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)"
 PORT="${ENV_PORT:-3007}"
 
-printf '\n%s[成功]%s 同步与启动全部完成！\n' "$GREEN" "$RESET"
+if [[ "$DEPLOY" -eq 1 ]]; then
+  printf '\n%s[成功]%s 拉取与启动全部完成（部署模式：从 %s 拉取，未推送）！\n' \
+    "$GREEN" "$RESET" "$SYNC_REMOTE"
+else
+  printf '\n%s[成功]%s 同步与启动全部完成！\n' "$GREEN" "$RESET"
+fi
 printf '访问地址：http://localhost:%s\n' "$PORT"
 printf '查看日志：bash "%s/compose.sh" logs -f\n' "$SCRIPT_DIR"
 printf '容器状态：bash "%s/compose.sh" ps\n' "$SCRIPT_DIR"

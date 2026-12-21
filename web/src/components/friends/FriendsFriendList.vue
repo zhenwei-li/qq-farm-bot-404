@@ -87,6 +87,13 @@ function goToPage(page: number) {
               金币 {{ formatFriendGold(friend.gold) }}
             </span>
             <span
+              v-if="friend.intimacy > 0"
+              class="rounded bg-pink-50 px-1.5 py-0.5 text-pink-600 dark:bg-pink-900/20 dark:text-pink-300"
+              title="来自好友列表的亲密度"
+            >
+              ♡ 亲密度 {{ friend.intimacy }}
+            </span>
+            <span
               v-if="friend.petState === 'other' || friend.petState === 'protect'"
               class="rounded bg-gray-100 px-1.5 py-0.5 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
             >

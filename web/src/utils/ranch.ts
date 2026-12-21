@@ -25,6 +25,8 @@ export const RANCH_VIEWS = [
   'overview',
   'animals',
   'facilities',
+  'lab',
+  'decor',
   'bag',
   'shop',
   'market',
@@ -42,6 +44,8 @@ export const RANCH_VIEW_LABELS: Record<RanchView, string> = {
   overview: '牧场概览',
   animals: '栏舍',
   facilities: '设施',
+  lab: '培育所',
+  decor: '牧场装扮',
   bag: '背包',
   shop: '牧场商店',
   market: '交易市场',
@@ -59,12 +63,14 @@ export const RANCH_ACTIONS = [
   'place',
   'addGrass',
   'useCan',
+  'useItem',
   'feed',
   'produce',
   'harvest',
   'sell',
   'clean',
   'activateShed',
+  'activateFacility',
   'upgrade',
   'speedUpUpgrade',
   'completeUpgrade',
@@ -72,6 +78,10 @@ export const RANCH_ACTIONS = [
   'reportEntry',
   'exchange',
   'claimIllustrated',
+  'research',
+  'placeDecor',
+  'recallDecor',
+  'claimDecorReward',
   'claimDailyShare',
   'buyCan',
   'buyMall',
@@ -97,6 +107,7 @@ export const RANCH_ACTION_FIELDS: Record<RanchAction, string[]> = {
   /** 好友赠送牧草：带 hostGid 时后端会进入好友牧场，对对方牧草机执行 AddFeed。 */
   addGrass: ['facilityId', 'count', 'hostGid'],
   useCan: ['uid', 'count'],
+  useItem: ['uid', 'count'],
   // normalStage / organicStage / produceAfterFeed 是喂养专用参数，后端只在这两个动作里读；
   // 按桶类型分别对应普通罐头与有机罐头的使用时机，缺省时按「任意阶段」处理。
   feed: ['bucketType', 'all', 'ranchId', 'animalId', 'normalStage', 'organicStage', 'produceAfterFeed'],
@@ -106,6 +117,8 @@ export const RANCH_ACTION_FIELDS: Record<RanchAction, string[]> = {
   clean: [],
   /** 一级棚激活：后端只读 facilityId，指向 state=3 的 6002001 实例。 */
   activateShed: ['facilityId'],
+  /** 动物培育所激活：后端只读 facilityId，指向 state=3 的 8001001 实例。 */
+  activateFacility: ['facilityId'],
   upgrade: ['facilityId'],
   /** 沙漏加速：seconds 是要扣掉的沙漏秒数，后端会按升级剩余时间再截断一次。 */
   speedUpUpgrade: ['facilityId', 'seconds'],
@@ -114,6 +127,10 @@ export const RANCH_ACTION_FIELDS: Record<RanchAction, string[]> = {
   reportEntry: ['entry'],
   exchange: ['goodsId', 'count'],
   claimIllustrated: ['kind'],
+  research: ['animalId'],
+  placeDecor: ['uid'],
+  recallDecor: ['slot'],
+  claimDecorReward: ['slot'],
   claimDailyShare: [],
   /** 礼包商城与罐头商城走同一套购买协议，只是目录判据不同。 */
   buyMall: ['goodsId', 'count', 'slotType'],
@@ -136,12 +153,14 @@ export const RANCH_ACTION_REQUIRED: Record<RanchAction, string[][]> = {
   place: [['ranchId', 'itemId', 'count']],
   addGrass: [['facilityId', 'count']],
   useCan: [['uid', 'count']],
+  useItem: [['uid', 'count']],
   feed: [['all'], ['bucketType', 'ranchId', 'animalId']],
   produce: [['all'], ['ranchId', 'animalId']],
   harvest: [['all'], ['ranchId', 'animalId']],
   sell: [['all'], ['uid', 'count']],
   clean: [],
   activateShed: [['facilityId']],
+  activateFacility: [['facilityId']],
   upgrade: [['facilityId']],
   speedUpUpgrade: [['facilityId', 'seconds']],
   completeUpgrade: [['facilityId']],
@@ -149,6 +168,10 @@ export const RANCH_ACTION_REQUIRED: Record<RanchAction, string[][]> = {
   reportEntry: [['entry']],
   exchange: [['goodsId', 'count']],
   claimIllustrated: [['kind']],
+  research: [['animalId']],
+  placeDecor: [['uid']],
+  recallDecor: [['slot']],
+  claimDecorReward: [['slot']],
   claimDailyShare: [],
   buyMall: [['goodsId', 'count']],
   setItemLock: [['locked', 'uid'], ['locked', 'itemUids']],
@@ -174,6 +197,8 @@ export const RANCH_FIELD_LABELS: Record<string, string> = {
   itemId: '幼崽',
   animalId: '动物',
   uid: '物品批次',
+  /** 闪耀动物装扮位编号。 */
+  slot: '装扮位',
   /** 批量锁定时的多批次列表。 */
   itemUids: '物品批次列表',
   /** setItemLock 的方向：true 上锁、false 解锁。 */
@@ -544,15 +569,35 @@ function mapShelf(raw: any) {
   }
 }
 
+const RANCH_HAZARD_LABELS: Record<number, string> = {
+  1: '蚊子',
+  2: '便便',
+}
+
+export function ranchHazardLabel(type: unknown) {
+  return RANCH_HAZARD_LABELS[number(type, 0)] || '待清理物'
+}
+
+/** 把栏舍异常物按具体名称汇总，例如「蚊子 2 · 便便 1」。 */
+export function hazardSummaryText(hazards: ReadonlyArray<{ type?: unknown }> | null | undefined) {
+  const counts = new Map<string, number>()
+  for (const hazard of hazards || []) {
+    const label = ranchHazardLabel(hazard?.type)
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  return [...counts.entries()].map(([label, count]) => `${label} ${count}`).join(' · ')
+}
+
 function mapHazard(raw: any) {
   const hazard = raw || {}
-  return { id: text(hazard.id), type: number(hazard.type, 0) || 0, label: Number(hazard.type) === 1 ? '蚊子' : `危险物${hazard.type}` }
+  return { id: text(hazard.id), type: number(hazard.type, 0) || 0, label: ranchHazardLabel(hazard.type) }
 }
 
 export interface RanchFacility {
   id: string
   facilityId: number
   name: string
+  description: string
   moduleType: number
   level: number
   capacity: number
@@ -568,7 +613,7 @@ export interface RanchFacility {
   next: { level: number, capacity: number, durationSec: number, requiredLevel: number | null, costs: RanchItem[], available: boolean } | null
   feed: { count: string, consumeRate: number, remainingSec: string, status: number } | null
   ranch: { count: number, capacity: number, animals: RanchAnimal[], shelves: ReturnType<typeof mapShelf>[], hazards: ReturnType<typeof mapHazard>[] } | null
-  summary: { animalText: string, shelfText: string, hazardCount: number, harvestReady: number, needProduce: number }
+  summary: { animalText: string, shelfText: string, hazardCount: number, hazardText: string, harvestReady: number, needProduce: number }
 }
 
 function mapFacility(raw: any, serverTimeMs: unknown, resources: RanchResource[]): RanchFacility {
@@ -586,6 +631,7 @@ function mapFacility(raw: any, serverTimeMs: unknown, resources: RanchResource[]
     id: text(facility.id),
     facilityId: number(facility.facilityId, 0) || 0,
     name: text(facility.name) || `设施${facility.facilityId}`,
+    description: text(facility.description),
     moduleType: number(facility.moduleType, 0) || 0,
     level: number(facility.level, 0) || 0,
     capacity,
@@ -622,6 +668,7 @@ function mapFacility(raw: any, serverTimeMs: unknown, resources: RanchResource[]
       animalText: ranch ? `${count} / ${capacity}` : '—',
       shelfText: filledShelves ? `${filledShelves} 个货架有产物` : '货架已清空',
       hazardCount: hazards.length,
+      hazardText: hazardSummaryText(hazards),
       harvestReady: countEnabled(animals, 'harvest'),
       needProduce: countEnabled(animals, 'produce'),
     },
@@ -667,6 +714,7 @@ function mapBagItem(raw: any) {
     type: number(item.type, 0) || 0,
     sellPrices: toItems(item.sellPrices),
     canSell: item.canSell === true,
+    canUse: item.canUse === true,
     can: item.can && typeof item.can === 'object' ? item.can : null,
     animalId: nullableNumber(item.animalId),
     giantCub: item.giantCub === true,
@@ -834,6 +882,42 @@ function mapBook(raw: any) {
         rewards: toItems(level.rewards),
       })),
     },
+    shiny: raw.shiny && typeof raw.shiny === 'object'
+      ? {
+          totalProgress: number(raw.shiny.totalProgress, 0) || 0,
+          nextProgress: number(raw.shiny.nextProgress, 0) || 0,
+          currentLevel: number(raw.shiny.currentLevel, 0) || 0,
+          canClaim: raw.shiny.canClaim === true,
+          hasClaimed: raw.shiny.hasClaimed === true,
+          rewards: toItems(raw.shiny.rewards),
+          buffs: list(raw.shiny.buffs).map((buff: any) => ({
+            attrId: number(buff.attrId, 0) || 0,
+            name: text(buff.name),
+            percent: number(buff.percent, 0) || 0,
+          })),
+          animals: list(raw.shiny.animals).map((entry: any) => ({
+            ...toItem(entry),
+            id: number(entry.id, 0) || 0,
+            rarity: number(entry.rarity, 0) || 0,
+            layer: number(entry.layer, 0) || 0,
+            unlocked: entry.unlocked === true,
+            progress: number(entry.progress, 0) || 0,
+            isNew: entry.isNew === true,
+            description: text(entry.description),
+            collectedColors: number(entry.collectedColors, 0) || 0,
+            hasShine: entry.hasShine === true,
+            colors: list(entry.colors).map((color: any) => ({
+              colorId: number(color.colorId, 0) || 0,
+              colorName: text(color.colorName),
+              collected: color.collected === true,
+              count: number(color.count, 0) || 0,
+              score: number(color.score, 0) || 0,
+              tier: number(color.tier, 0) || 0,
+              tierName: text(color.tierName),
+            })),
+          })),
+        }
+      : null,
     animals: list(raw.animals).map((entry: any) => ({
       ...toItem(entry),
       // 巨大图鉴按巨大产物单独成条目，必须保留该字段；toItem 只取通用五字段，直接展开会把它丢掉。
@@ -909,6 +993,166 @@ export type RanchDailyBenefit = NonNullable<ReturnType<typeof mapDailyBenefit>>
 
 export type RanchFriendRanch = NonNullable<ReturnType<typeof mapFriendRanch>>
 
+export interface RanchLabAnimal {
+  id: number
+  name: string
+  shineItemId: number
+  shineName: string
+  layer: number | null
+  image: string
+  description: string
+  costItems: RanchItem[]
+}
+
+export interface RanchLab {
+  available: boolean
+  active: boolean
+  facilityId: string
+  facilityName: string
+  description: string
+  remaining: number
+  freeTotal: number
+  freeUsed: number
+  freeRemaining: number
+  paidTotal: number
+  paidUsed: number
+  paidRemaining: number
+  paidPrice: number
+  resetTimeMs: number
+  levelCode: number
+  animals: RanchLabAnimal[]
+}
+
+export interface RanchDecorEntry {
+  uid: number | null
+  itemId: number
+  animalId: number | null
+  name: string
+  image: string
+  placed: boolean
+  slot: number
+  placedAtMs: number
+  colorId: number
+  colorName: string
+  colorValue: number
+  score: number
+  tier: number
+  tierName: string
+  pendingGifts: number
+  dropAmount: number
+  nextDropAtMs: number
+  dropIntervalMs: number
+}
+
+export interface RanchDecorBuff {
+  colorId: number
+  colorName: string
+  buffName: string
+  desc: string
+  configId: number
+  count: number
+  percent: number
+}
+
+export interface RanchDecor {
+  panelType: number
+  limit: number
+  placedCount: number
+  placed: RanchDecorEntry[]
+  available: RanchDecorEntry[]
+  entries: RanchDecorEntry[]
+  buffs: RanchDecorBuff[]
+  hasBuff: boolean
+  pendingGifts: number
+  nextDropAtMs: number
+  giftItem: RanchItem | null
+  updatedAtMs: number
+}
+
+function mapRanchLab(raw: unknown): RanchLab | null {
+  if (!raw || typeof raw !== 'object')
+    return null
+  const lab = raw as Record<string, any>
+  return {
+    available: lab.available === true,
+    active: lab.active === true,
+    facilityId: text(lab.facilityId),
+    facilityName: text(lab.facilityName) || '动物培育所',
+    description: text(lab.description),
+    remaining: number(lab.remaining, 0) || 0,
+    freeTotal: number(lab.freeTotal, 0) || 0,
+    freeUsed: number(lab.freeUsed, 0) || 0,
+    freeRemaining: number(lab.freeRemaining, 0) || 0,
+    paidTotal: number(lab.paidTotal, 0) || 0,
+    paidUsed: number(lab.paidUsed, 0) || 0,
+    paidRemaining: number(lab.paidRemaining, 0) || 0,
+    paidPrice: number(lab.paidPrice, 0) || 0,
+    resetTimeMs: number(lab.resetTimeMs, 0) || 0,
+    levelCode: number(lab.levelCode, 0) || 0,
+    animals: list(lab.animals).map((animal: any) => ({
+      id: number(animal.id, 0) || 0,
+      name: text(animal.name) || `动物${animal.id}`,
+      shineItemId: number(animal.shineItemId, 0) || 0,
+      shineName: text(animal.shineName),
+      layer: animal.layer === null || animal.layer === undefined ? null : (number(animal.layer, 0) || null),
+      image: text(animal.image),
+      description: text(animal.description),
+      costItems: toItems(animal.costItems),
+    })),
+  }
+}
+
+function mapRanchDecor(raw: unknown): RanchDecor | null {
+  if (!raw || typeof raw !== 'object')
+    return null
+  const decor = raw as Record<string, any>
+  const mapEntry = (entry: any): RanchDecorEntry => ({
+    uid: entry?.uid === null || entry?.uid === undefined ? null : (number(entry.uid, 0) || null),
+    itemId: number(entry?.itemId, 0) || 0,
+    animalId: entry?.animalId === null || entry?.animalId === undefined ? null : (number(entry.animalId, 0) || null),
+    name: text(entry?.name) || '闪耀动物',
+    image: text(entry?.image),
+    placed: entry?.placed === true,
+    slot: number(entry?.slot, 0) || 0,
+    placedAtMs: number(entry?.placedAtMs, 0) || 0,
+    colorId: number(entry?.colorId, 0) || 0,
+    colorName: text(entry?.colorName) || '未知',
+    colorValue: entry?.colorValue === null || entry?.colorValue === undefined ? 0 : (entry.colorValue || 0),
+    score: number(entry?.score, 0) || 0,
+    tier: number(entry?.tier, 0) || 0,
+    tierName: text(entry?.tierName) || '未知',
+    pendingGifts: number(entry?.pendingGifts, 0) || 0,
+    dropAmount: number(entry?.dropAmount, 0) || 0,
+    nextDropAtMs: number(entry?.nextDropAtMs, 0) || 0,
+    dropIntervalMs: number(entry?.dropIntervalMs, 0) || 0,
+  })
+  const placed = list(decor.placed).map(mapEntry).sort((a, b) => a.slot - b.slot)
+  const available = list(decor.available).map(mapEntry)
+  const entries = list(decor.entries).map(mapEntry)
+  return {
+    panelType: number(decor.panelType, 0) || 3,
+    limit: number(decor.limit, 3) || 3,
+    placedCount: number(decor.placedCount, placed.length) || placed.length,
+    placed,
+    available,
+    entries,
+    buffs: list(decor.buffs).map((buff: any) => ({
+      colorId: number(buff.colorId, 0) || 0,
+      colorName: text(buff.colorName) || '未知',
+      buffName: text(buff.buffName),
+      desc: text(buff.desc),
+      configId: number(buff.configId, 0) || 0,
+      count: number(buff.count, 0) || 0,
+      percent: number(buff.percent, 0) || 0,
+    })),
+    hasBuff: decor.hasBuff === true,
+    pendingGifts: number(decor.pendingGifts, 0) || 0,
+    nextDropAtMs: number(decor.nextDropAtMs, 0) || 0,
+    giftItem: decor.giftItem ? toItems([decor.giftItem])[0] || null : null,
+    updatedAtMs: number(decor.updatedAtMs, 0) || 0,
+  }
+}
+
 export interface RanchState {
   unlocked: boolean
   reason: string
@@ -939,6 +1183,10 @@ export interface RanchState {
   friendRanch: ReturnType<typeof mapFriendRanch>
   dailyShare: ReturnType<typeof mapDailyShare>
   dailyBenefit: ReturnType<typeof mapDailyBenefit>
+  /** 动物培育所，只有 lab 视图会带。 */
+  lab: RanchLab | null
+  /** 闪耀动物装扮与光环，只有 decor 视图会带。 */
+  decor: RanchDecor | null
 }
 
 /** 活动分区：只按服务端毫秒时钟和起止时间分三态，起止时间都没下发时不猜状态。 */
@@ -1037,6 +1285,8 @@ export function mapRanchState(state?: Record<string, any> | null): RanchState | 
     friendRanch: state.friendRanch === undefined ? null : mapFriendRanch(state.friendRanch, serverTime),
     dailyShare: state.dailyShare === undefined ? null : mapDailyShare(state.dailyShare),
     dailyBenefit: state.dailyBenefit === undefined ? null : mapDailyBenefit(state.dailyBenefit),
+    lab: state.lab === undefined ? null : mapRanchLab(state.lab),
+    decor: state.decor === undefined ? null : mapRanchDecor(state.decor),
   }
 }
 
@@ -1180,14 +1430,13 @@ export function affordability(balance: string | null | undefined, priceCount: un
 export type RanchAutomationGroup = 'own' | 'friend' | 'reward'
 
 /**
- * 设置页二级分组。`masterKey` 表示该组使用独立持久化的总开关：
+ * 设置页二级分组。每个分组都使用独立持久化的总开关：
  * 总开关只负责门控组内动作，不随任一子动作开关变化，也不会在关闭时清空子动作。
- * 没有 masterKey 的分组仍是一键全选/全不选的批量开关。
  */
-export const RANCH_AUTOMATION_GROUPS: ReadonlyArray<{ key: RanchAutomationGroup, title: string, detail: string, masterKey?: string }> = [
-  { key: 'own', title: '自家牧场', detail: '收获、催产、补栏、升级、出售、牧草、罐头、清理与集市兑换' },
+export const RANCH_AUTOMATION_GROUPS: ReadonlyArray<{ key: RanchAutomationGroup, title: string, detail: string, masterKey: string }> = [
+  { key: 'own', title: '自家牧场', detail: '收获、催产、补栏、升级、出售、牧草、罐头、清理、培育、闪耀装扮与集市兑换', masterKey: 'ranch_own_enabled' },
   { key: 'friend', title: '好友牧场', detail: '总开关控制偷取、清理、抚摸与放蚊子；各动作可独立开关，每轮巡查最多拜访三位好友', masterKey: 'ranch_friend_enabled' },
-  { key: 'reward', title: '每日奖励', detail: '领取牧场任务奖励、图鉴奖励、每日分享礼包与商店福利' },
+  { key: 'reward', title: '每日奖励', detail: '领取牧场任务奖励、图鉴奖励、每日分享礼包与商店福利', masterKey: 'ranch_reward_enabled' },
 ]
 
 /** 牧场自动化配置：与 core/src/config/ranch-automation.ts 的默认值一一对应。 */
@@ -1205,14 +1454,17 @@ export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: stri
   { key: 'ranch_fill_cans', label: '自动补充罐头桶', desc: '使用背包罐头为罐头桶增加时长', group: 'own' },
   { key: 'ranch_feed_normal', label: '自动普通罐头加速', desc: '用普通罐头桶加速还可使用普通罐头的动物', group: 'own' },
   { key: 'ranch_feed_organic', label: '自动有机罐头加速', desc: '用有机罐头桶加速，含已用过普通罐头的动物', group: 'own' },
-  { key: 'ranch_clean', label: '自动清理栏舍', desc: '清理自家栏舍的危险物', group: 'own' },
+  { key: 'ranch_clean', label: '自动清理栏舍', desc: '清理自家栏舍的蚊子、便便', group: 'own' },
+  { key: 'ranch_lab_auto', label: '自动培育闪耀幼崽', desc: '在动物培育所按本周培育方案自动研究，消耗对应松果或点券并占用当周次数', group: 'own' },
+  { key: 'ranch_decor_place', label: '自动放置闪耀动物装扮', desc: '有空装扮位时按品阶从高到低自动放置背包中的闪耀成体', group: 'own' },
+  { key: 'ranch_decor_gift', label: '自动领取闪耀动物礼包', desc: '自动领取已放置闪耀动物掉落的闪耀礼包', group: 'own' },
   // 20 级升到 21 级时服务端下发 state=3 的一级棚，必须单独发激活请求。
   // 激活本身免费，但会改动账号状态，所以和补栏、升级一样默认关闭。
   { key: 'ranch_activate_shed', label: '自动解锁一级棚', desc: '牧场 21 级后服务端下发的一级棚需要单独解锁，解锁免费但会改动账号状态', group: 'own' },
   { key: 'ranch_stroke', label: '自动抚摸动物', desc: '在好友牧场抚摸可触发巨大变异的动物，受每日抚摸次数限制', group: 'friend' },
   { key: 'ranch_friend_steal', label: '自动偷取好友产物', desc: '逐位好友进入牧场偷取', group: 'friend' },
   { key: 'ranch_friend_produce', label: '自动帮忙生产', desc: '进入好友牧场让已成熟动物开始生产，不消耗互动次数', group: 'friend' },
-  { key: 'ranch_friend_clean', label: '自动清理好友栏舍', desc: '清理好友栏舍危险物', group: 'friend' },
+  { key: 'ranch_friend_clean', label: '自动清理好友栏舍', desc: '清理好友栏舍的蚊子、便便', group: 'friend' },
   { key: 'ranch_friend_mosquito', label: '自动放蚊子', desc: '向好友栏舍投放蚊子', group: 'friend' },
   { key: 'ranch_task', label: '自动领取牧场任务', desc: '领取已完成的牧场任务奖励', group: 'reward' },
   { key: 'ranch_illustrated', label: '自动领取图鉴奖励', desc: '动物成熟腾栏后顺带核对普通与巨大图鉴，只领已达标的奖励', group: 'reward' },
@@ -1220,11 +1472,17 @@ export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: stri
   { key: 'ranch_daily_benefit', label: '自动领取每日福利', desc: '领取牧场商店每日免费福利，每天一次', group: 'reward' },
 ]
 
-/** 好友牧场总开关门控的五个动作；总开关本身不在这份清单里，设置页也不会把它渲染成子动作。 */
+/** 三组分组总开关门控的动作；总开关本身不在这份清单里，设置页也不会把它们渲染成子动作。 */
+export const RANCH_OWN_ACTION_KEYS: ReadonlyArray<string> = RANCH_AUTOMATION_SWITCHES.filter(item => item.group === 'own').map(item => item.key)
 export const RANCH_FRIEND_ACTION_KEYS: ReadonlyArray<string> = RANCH_AUTOMATION_SWITCHES.filter(item => item.group === 'friend').map(item => item.key)
+export const RANCH_REWARD_ACTION_KEYS: ReadonlyArray<string> = RANCH_AUTOMATION_SWITCHES.filter(item => item.group === 'reward').map(item => item.key)
 
 /** 与 core/src/config/ranch-automation.ts 的 RANCH_AUTOMATION_DEFAULTS 逐 key、逐值对应，改动需同步。 */
 export const RANCH_AUTOMATION_DEFAULTS = {
+  // 牧场模块总开关：只暂停/恢复全部牧场自动动作，不修改任何分组或子项开关。
+  ranch_enabled: true,
+  // 自家牧场独立总开关；旧配置里已有自家动作开启时由迁移函数补齐为开启。
+  ranch_own_enabled: false,
   ranch_harvest: false,
   ranch_produce: false,
   ranch_buy: false,
@@ -1247,15 +1505,20 @@ export const RANCH_AUTOMATION_DEFAULTS = {
   // 有机罐头默认留到快收获时再用：成熟期离收获不足 10 分钟才投，长度不会被收获重置。
   ranch_feed_organic_stage: 'near_harvest' as RanchFeedStage,
   ranch_clean: false,
+  ranch_lab_auto: false,
+  ranch_decor_place: false,
+  ranch_decor_gift: true,
   // 解锁一级棚免费，但仍会改动账号状态，按保守默认关闭；上游默认开启。
   ranch_activate_shed: false,
-  // 好友牧场独立总开关，只门控好友动作；旧配置中已有好友动作开启时由后端迁移为开启。
+  // 好友牧场独立总开关，只门控好友动作；旧配置中已有好友动作开启时由后端/前端迁移为开启。
   ranch_friend_enabled: false,
   ranch_stroke: false,
   ranch_friend_steal: false,
   ranch_friend_produce: false,
   ranch_friend_clean: false,
   ranch_friend_mosquito: false,
+  // 每日奖励独立总开关；领取类动作默认开启，总开关同步默认开启。
+  ranch_reward_enabled: true,
   ranch_task: true,
   ranch_share: true,
   // 补领图鉴奖励只收已达标奖励，不改账号其它状态，与后端默认一致保持开启。
@@ -1265,6 +1528,8 @@ export const RANCH_AUTOMATION_DEFAULTS = {
   ranch_check_minutes: 5,
   ranch_strategy: 'level',
   ranch_bag_fallback: 'level',
+  // 后端 ranch_giant_book_fallback：自动点亮巨大图鉴没有可购买目标时的回退。
+  ranch_giant_book_fallback: 'level',
   ranch_coop_animal: 0,
   ranch_shed_animal: 0,
   // 背包幼崽放养优先顺序，空数组表示不干预（按等级从高到低）。
@@ -1273,71 +1538,81 @@ export const RANCH_AUTOMATION_DEFAULTS = {
 }
 
 /**
- * 后端没有牧场总开关。设置页卡片的开关：关闭时清掉全部牧场动作，
- * 开启时只恢复到服务端默认里本就为 true 的动作，避免一次打开全部自动购买与好友互动。
+ * 旧配置缺少牧场模块/分组总开关时，与后端迁移规则保持一致：
+ * 任一同组子动作开启就把对应总开关补成开启，避免合并默认值后误门控已有配置。
  */
-export function isRanchSwitchDefaultOn(key: string) {
-  // 幼崽优先顺序这类数组项不参与开关判定，但必须留在类型里，否则整块默认值无法断言。
-  const defaults = RANCH_AUTOMATION_DEFAULTS as Record<string, boolean | number | string | number[]>
-  return RANCH_AUTOMATION_SWITCHES.some(item => item.key === key) && defaults[key] === true
+export function migrateRanchMasterFields(automation: Record<string, any>) {
+  const groups: Array<[string, ReadonlyArray<string>]> = [
+    ['ranch_own_enabled', RANCH_OWN_ACTION_KEYS],
+    ['ranch_friend_enabled', RANCH_FRIEND_ACTION_KEYS],
+    ['ranch_reward_enabled', RANCH_REWARD_ACTION_KEYS],
+  ]
+  for (const [masterKey, actionKeys] of groups) {
+    if (typeof automation[masterKey] !== 'boolean')
+      automation[masterKey] = actionKeys.some(key => automation[key] === true)
+  }
+  if (typeof automation.ranch_enabled !== 'boolean') {
+    automation.ranch_enabled = groups.some(([masterKey, actionKeys]) =>
+      automation[masterKey] === true || actionKeys.some(key => automation[key] === true))
+  }
 }
 
-/** 分组开关的显示状态：好友牧场读独立总开关，其余分组仍按「组内全部开启」的一键开关显示。 */
+/** 分组总开关的显示状态：读取各自独立持久化的总开关字段。 */
 export function isRanchGroupOn(groupKey: RanchAutomationGroup, state: Record<string, unknown> | null | undefined) {
   if (!state)
     return false
   const group = RANCH_AUTOMATION_GROUPS.find(item => item.key === groupKey)
-  if (!group)
-    return false
-  if (group.masterKey)
-    return state[group.masterKey] === true
-  const items = RANCH_AUTOMATION_SWITCHES.filter(item => item.group === groupKey)
-  return items.length > 0 && items.every(item => state[item.key] === true)
+  return !!group && state[group.masterKey] === true
 }
 
-/**
- * 切换分组开关。好友牧场只切换独立总开关，五个子动作的勾选原样保留；
- * 其他分组保持一键全选/全不选的批量行为。
- */
+/** 切换分组总开关时只修改该组总开关，组内子动作的勾选原样保留。 */
 export function setRanchGroupEnabled(groupKey: RanchAutomationGroup, state: Record<string, unknown> | null | undefined, enabled: boolean) {
   if (!state)
     return
   const group = RANCH_AUTOMATION_GROUPS.find(item => item.key === groupKey)
   if (!group)
     return
-  if (group.masterKey) {
-    state[group.masterKey] = enabled
-    return
-  }
-  RANCH_AUTOMATION_SWITCHES.filter(item => item.group === groupKey).forEach((item) => {
-    state[item.key] = enabled
-  })
+  state[group.masterKey] = enabled
 }
 
-/** 子动作当前是否真正生效：好友动作还要求「好友牧场」总开关处于开启状态。 */
+/** 子动作当前是否真正生效：需要牧场总开关、所属分组总开关和自身开关同时开启。 */
 export function isRanchActionActive(key: string, state: Record<string, unknown> | null | undefined) {
-  if (!state || state[key] !== true)
+  if (!state || state.ranch_enabled !== true || state[key] !== true)
     return false
-  return !RANCH_FRIEND_ACTION_KEYS.includes(key) || state.ranch_friend_enabled === true
+  if (RANCH_OWN_ACTION_KEYS.includes(key))
+    return state.ranch_own_enabled === true
+  if (RANCH_FRIEND_ACTION_KEYS.includes(key))
+    return state.ranch_friend_enabled === true
+  if (RANCH_REWARD_ACTION_KEYS.includes(key))
+    return state.ranch_reward_enabled === true
+  return true
 }
 
 /**
- * 「指定动物」何时真正生效：策略直接选 preferred，或按背包库存缺货后回退到 preferred。
- * 与 core/src/services/ranch/automation.ts 的 selectAnimal 一致，其余情况下窝/棚指定项不参与选品。
+ * 「指定动物」何时真正生效：策略直接选 preferred，或按背包库存/巨大图鉴目标缺货后回退到 preferred。
+ * 与 core/src/services/ranch/giant-book-target.ts 的策略解析一致，其余情况下窝/棚指定项不参与选品。
  */
-export function ranchUsesPreferredAnimal(strategy: unknown, bagFallback: unknown) {
-  return strategy === 'preferred' || (strategy === 'bag_priority' && bagFallback === 'preferred')
+export function ranchUsesPreferredAnimal(strategy: unknown, bagFallback: unknown, giantBookFallback?: unknown) {
+  return strategy === 'preferred'
+    || (strategy === 'bag_priority' && bagFallback === 'preferred')
+    || (strategy === 'giant_book' && giantBookFallback === 'preferred')
 }
 
 export const RANCH_STRATEGY_OPTIONS: Array<{ value: string, label: string, desc: string }> = [
   { value: 'level', label: '按等级优先', desc: '优先养殖当前等级允许的最高档动物' },
   { value: 'preferred', label: '按指定动物', desc: '优先养殖窝/棚各自指定的动物' },
   { value: 'bag_priority', label: '按背包库存', desc: '优先放养背包里已有的幼崽' },
+  { value: 'giant_book', label: '自动点亮巨大图鉴', desc: '按巨大图鉴顺序补栏尚未达成“巨无霸”的动物，没有可购买目标时回退' },
 ]
 
 export const RANCH_BAG_FALLBACK_OPTIONS: Array<{ value: string, label: string, desc: string }> = [
   { value: 'level', label: '按等级优先', desc: '指定动物缺货时回退到等级优先' },
   { value: 'preferred', label: '按指定动物', desc: '指定动物缺货时不放养' },
+]
+
+export const RANCH_GIANT_BOOK_FALLBACK_OPTIONS: Array<{ value: string, label: string, desc: string }> = [
+  { value: 'level', label: '按等级优先', desc: '没有可购买的未点亮目标时回退到等级优先' },
+  { value: 'preferred', label: '按指定动物', desc: '没有可购买的未点亮目标时养殖窝/棚指定动物' },
 ]
 
 /**

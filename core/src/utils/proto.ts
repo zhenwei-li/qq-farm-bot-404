@@ -23,6 +23,8 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'animalpb.proto'),
         getResourcePath('proto', 'homesteadpb.proto'),
         getResourcePath('proto', 'ranchpb.proto'),
+        getResourcePath('proto', 'ranchlabpb.proto'),
+        getResourcePath('proto', 'ranchdecorpb.proto'),
         getResourcePath('proto', 'plantpb.proto'),
         getResourcePath('proto', 'corepb.proto'),
         getResourcePath('proto', 'shoppb.proto'),
@@ -139,7 +141,7 @@ async function loadProto(): Promise<void> {
     types.PlayerSceneLoginRequest = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginRequest');
     types.PlayerSceneLoginReply = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginReply');
     types.GlobalSceneUnlockNotify = root.lookupType('gamepb.globalscenepb.GlobalSceneUnlockNotify');
-    for (const namespace of ['animalpb', 'homesteadpb', 'ranchpb']) {
+    for (const namespace of ['animalpb', 'homesteadpb', 'ranchpb', 'ranchlabpb', 'ranchdecorpb']) {
         const definitions = root.lookup(`gamepb.${namespace}`) as protobuf.Namespace;
         for (const definition of definitions.nestedArray) {
             if (definition instanceof protobufModule.Type) types[`Ranch${definition.name}`] = definition as protobuf.Type;

@@ -15,6 +15,12 @@ const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
 
 export type ScanStatus = 'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired';
 
+export interface WxSessionRegistration {
+    guid: string;
+    release: () => void;
+    active: () => boolean;
+}
+
 export interface WxLoginSession {
     /** 本次扫码使用的渠道。 */
     channel: ChannelId;
@@ -22,6 +28,15 @@ export interface WxLoginSession {
     state: string;
     jar: CookieJar;
     uuid: string;
+    /** 应用宝2扫码会话共享 Cookie（仅扫码页/轮询期间持有）。 */
+    cookies?: Map<string, string>;
+    /** 应用宝2注册会话的 guid（与 OAuth state 一致）。 */
+    guid?: string;
+    /** 应用宝2 subscribe 注册连接；仅内存持有，结束即释放。 */
+    registration?: WxSessionRegistration;
+    /** 应用宝2 OAuth 回调已尝试过：不允许重放一次性 code。 */
+    oauthCallbackAttempted?: boolean;
+    oauthCallbackComplete?: boolean;
     /** 渠道专属二维码页 / 轮询请求头（UA、Referer）。 */
     requestHeaders?: Record<string, string>;
     /** 上次轮询的 errcode，用于官方的 last= 参数。 */
@@ -161,8 +176,15 @@ export function getWxCredentialSnapshot(session: WxLoginSession): WxCredentialSn
 }
 
 export class WxLoginService {
+    private readonly resolveChannel: (channelId?: unknown) => ScanChannel;
+
+    constructor(resolveChannel: (channelId?: unknown) => ScanChannel = getChannel) {
+        this.resolveChannel = resolveChannel;
+    }
+
     async createQrSession(channelId?: ChannelId | string): Promise<{ session: WxLoginSession; qr: Buffer }> {
-        const channel = getChannel(channelId);
+        const channel = this.resolveChannel(channelId);
+        if (channel.login) return channel.login.createQrSession();
         const jar = new CookieJar();
         // 渠道可能需要先做异步激活（应用宝 guid 注册），再生成 OAuth 地址。
         const spec = await channel.buildOAuth();
@@ -187,6 +209,8 @@ export class WxLoginService {
 
     async poll(session: WxLoginSession): Promise<ScanStatus> {
         if (session.oauthCode) return 'authorized';
+        const sessionChannel = this.resolveChannel(session.channel);
+        if (sessionChannel.login) return sessionChannel.login.poll(session);
         const params = new URLSearchParams({ uuid: session.uuid });
         // 官方在「已扫未确认」(404) 之后才带 last=404 等待授权；408 等待态不能带 last。
         if (session.lastPollCode === '404') params.set('last', '404');
@@ -223,8 +247,35 @@ export class WxLoginService {
 
     /** 用渠道换扫码 Code 为 loginBuffer；成功后才把字段写回 session。 */
     async confirm(session: WxLoginSession): Promise<{ openid: string; loginBuffer: string; credential: WxCredentialSnapshot }> {
+        const channel = this.resolveChannel(session.channel);
+        if (channel.login) {
+            let credential: ChannelCredential;
+            try {
+                credential = await channel.login.confirm(session);
+            } catch (error: any) {
+                throw new Error(describeChannelError(channel, error));
+            }
+            const snapshot = toSnapshot(credential);
+            if (!snapshot.openid || !snapshot.loginBuffer) {
+                throw new Error(`${channel.label}返回的微信凭据不完整`);
+            }
+            session.providerData = snapshot.providerData;
+            session.hostAppId = snapshot.hostAppId;
+            session.openid = snapshot.openid;
+            session.nickname = String(credential.nickname || '');
+            session.unionid = String(credential.unionid || '');
+            session.loginBuffer = snapshot.loginBuffer;
+            session.refreshToken = snapshot.refreshToken;
+            session.accessToken = snapshot.accessToken;
+            session.loginType = snapshot.loginType;
+            session.expiresIn = snapshot.expiresIn;
+            session.expiresAt = snapshot.expiresAt;
+            session.observedAt = snapshot.observedAt;
+            session.jar?.clear();
+            session.cookies?.clear();
+            return { openid: snapshot.openid, loginBuffer: snapshot.loginBuffer, credential: snapshot };
+        }
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
-        const channel = getChannel(session.channel);
         let credential: ChannelCredential;
         try {
             credential = await channel.exchange(session.oauthCode, { jar: session.jar, state: session.state });
@@ -252,8 +303,19 @@ export class WxLoginService {
         return { openid: snapshot.openid, loginBuffer: snapshot.loginBuffer, credential: snapshot };
     }
 
-    async issueCode(session: WxLoginSession | Pick<WxCredentialSnapshot, 'loginBuffer'>, appId: string): Promise<string> {
+    async issueCode(
+        session: WxLoginSession | Pick<WxCredentialSnapshot, 'loginBuffer'>,
+        appId: string,
+        options: { accountId?: string } = {},
+    ): Promise<string> {
         if (!session.loginBuffer) throw new Error('WeChat login session has not been confirmed');
+        const provider = String((session as any).provider || (session as any).channel || '').trim();
+        if (provider) {
+            const channel = this.resolveChannel(provider);
+            if (channel.id === provider && channel.login?.issueCode) {
+                return channel.login.issueCode(session, appId, options);
+            }
+        }
         return getNativeWxLoginCode(session.loginBuffer, appId);
     }
 
@@ -263,7 +325,7 @@ export class WxLoginService {
      */
     async refreshLoginBuffer(credential: WxCredentialSnapshot, options: WxCredentialRefreshOptions = {}): Promise<WxCredentialRefreshResult> {
         const provider = (credential?.provider || 'appstore') as ChannelId;
-        const channel = getChannel(provider);
+        const channel = this.resolveChannel(provider);
         if (!channel.canRefresh) {
             throw new Error(`${channel.label}渠道不支持自动连回，掉线后需要重新扫码`);
         }
@@ -285,6 +347,9 @@ export class WxLoginService {
                 jar: new CookieJar(),
                 state: '',
                 onRotated,
+                shouldContinue: options.shouldContinue,
+                now: options.now,
+                timeoutMs: options.timeoutMs,
             });
         } catch (error: any) {
             if (error instanceof ChannelExchangeError && error.code === 40030) {
@@ -299,7 +364,51 @@ export class WxLoginService {
         return { ...toSnapshot(refreshed), rotated: rotatedTokens };
     }
 
+    /**
+     * 应用宝2后台静默续期：只滚动 OAuth token，不取 loginBuffer、不申请游戏 Code。
+     * 成功轮换的 token 通过 onCredentialsRefreshed 在方法返回前交给调用方落盘。
+     */
+    async refreshOAuthToken(
+        credential: WxCredentialSnapshot,
+        options: WxCredentialRefreshOptions = {},
+    ): Promise<WxCredentialRefreshResult> {
+        const provider = (credential?.provider || 'appstore') as ChannelId;
+        const channel = this.resolveChannel(provider);
+        const runner = channel.refreshTokensOnly;
+        if (!runner) {
+            throw new Error(`${channel.label}渠道不支持只滚动 token，掉线后需要重新扫码`);
+        }
+        const base = fromSnapshot(credential, channel);
+        let refreshed: ChannelCredential;
+        try {
+            refreshed = await runner.call(channel, base, {
+                now: options.now,
+                timeoutMs: options.timeoutMs,
+            });
+        } catch (error: any) {
+            throw new WxCredentialRefreshError(describeChannelError(channel, error));
+        }
+        if (!refreshed) throw new WxCredentialRefreshError('微信凭证刷新未返回结果');
+        const snapshot = toSnapshot({ ...refreshed, loginBuffer: refreshed.loginBuffer || base.loginBuffer });
+        const rotated = snapshot.refreshToken !== base.refreshToken || snapshot.accessToken !== base.accessToken;
+        const checkpoint: WxCredentialCheckpoint = { ...snapshot, rotated };
+        if (typeof options.onCredentialsRefreshed === 'function') {
+            await options.onCredentialsRefreshed(checkpoint);
+        }
+        if (typeof options.shouldContinue === 'function' && !options.shouldContinue()) {
+            throw new WxCredentialRefreshError('微信凭证刷新已取消', checkpoint);
+        }
+        return { ...snapshot, rotated };
+    }
+
     destroy(session: WxLoginSession): void {
+        session.registration?.release();
+        session.registration = undefined;
+        session.guid = undefined;
+        session.oauthCallbackAttempted = undefined;
+        session.oauthCallbackComplete = undefined;
+        session.cookies?.clear();
+        session.cookies = undefined;
         session.jar?.clear();
         session.oauthCode = undefined;
         session.openid = undefined;

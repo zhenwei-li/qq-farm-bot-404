@@ -67,6 +67,21 @@ export interface AutomationConfig {
   travel_auto_claim_book_progress?: boolean
   /** 文创藏品收集到后自动激活（0→1 星，只激活不升星） */
   travel_auto_activate_collection?: boolean
+  /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
+  travel_auto_claim_collection_score?: boolean
+  pet_auto_feed?: boolean
+  /** 目标看护天数（1~30） */
+  pet_auto_feed_target_days?: number
+  /** 允许自动用点券买狗粮 */
+  pet_auto_feed_use_coupon?: boolean
+  /** 琼酿换万金：每日自动领取黑布林种子 */
+  qingmei_auto_claim_seed?: boolean
+  /** 琼酿换万金：自动酿造并分享出售 */
+  qingmei_auto_brew_sell?: boolean
+  /** 琼酿换万金：自动用点券买特惠商城每日限购黑布林礼包 */
+  qingmei_auto_buy_coupon?: boolean
+  /** 琼酿换万金：自动用钻石买特惠商城永久限购黑布林礼包 */
+  qingmei_auto_buy_diamond?: boolean
   mystery_shop_auto_buy?: boolean
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
@@ -93,6 +108,10 @@ export interface AutomationConfig {
   ranch_market_organic_pinecone?: boolean
   // 动物腾栏后顺带补领普通与巨大图鉴奖励。
   ranch_illustrated?: boolean
+  // 培育所自动培育、闪耀动物自动放置与自动领取掉落礼包。
+  ranch_lab_auto?: boolean
+  ranch_decor_place?: boolean
+  ranch_decor_gift?: boolean
   // 罐头的使用时机，四种取值见 utils/ranch.ts 的 RANCH_FEED_STAGES。
   ranch_feed_normal_stage?: RanchFeedStage
   ranch_feed_organic_stage?: RanchFeedStage

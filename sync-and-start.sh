@@ -3,6 +3,7 @@
 # 部署模式（--deploy / -d / --server）：跳过 push，从 origin（公开 fork）拉取最新代码并启动 Docker，
 # 适用于没有（也不需要）Git 写凭据的部署机（iStoreOS / OpenWrt / busybox）。
 # 公开仓库的 git fetch 是匿名读操作，无需凭据；push 才需要写凭据，而部署模式不 push。
+# 仓库根目录存在 .deploy 标记文件时，无参数运行即自动进入部署模式（显式参数 --full 可覆盖）。
 #
 # 安全原则：
 #   1. upstream 永远只是 fetch 来源，任何情况下都不会向 upstream push。
@@ -24,6 +25,8 @@ SYNC_SOURCE="${SYNC_SOURCE:-origin}"
 
 DRY_RUN=0
 DEPLOY=0
+DEPLOY_EXPLICIT=0
+AUTO_DEPLOY_MARKER=0
 DEPLOY_ARG=""
 PRE_MERGE_HEAD=""
 
@@ -76,11 +79,16 @@ usage() {
   5. bash ./compose.sh up -d --build
   说明：不执行 git push；默认从 origin(fork) 拉取，可用 SYNC_SOURCE=upstream 切换。
 
+自动部署模式（仓库根目录的 .deploy 标记文件）：存在该文件且无参数运行时，自动进入
+  部署模式（等同于 --deploy，从 origin 拉取，不 push），无需每次敲 --deploy。
+  显式参数优先于标记文件；--full/--no-deploy 可强制回到完整模式（仍只 push origin）。
+
 选项:
   -h, --help            显示本帮助
   -c, --check, --dry-run 仅做前置检查并打印将要执行的命令，不修改仓库、
                         不 fetch、不 push、不启动容器（安全审查用）
   -d, --deploy, --server 部署机模式：从 origin(fork) 拉取最新代码并启动，不 push
+  --full, --no-deploy    强制完整模式：即使存在 .deploy 标记文件也 push origin（标记文件逃生口）
 
 可用同名环境变量覆盖配置:
   UPSTREAM_URL  上游地址（默认 https://github.com/muyuewang/qq-farm-bot-404）
@@ -114,6 +122,11 @@ while (($# > 0)); do
       ;;
     -d|--deploy|--server)
       DEPLOY=1
+      DEPLOY_EXPLICIT=1
+      ;;
+    --full|--no-deploy)
+      DEPLOY=0
+      DEPLOY_EXPLICIT=1
       ;;
     *)
       printf '%s[错误]%s 未知参数：%s\n' "$RED" "$RESET" "$1" >&2
@@ -123,6 +136,15 @@ while (($# > 0)); do
   esac
   shift
 done
+
+# ---- .deploy 标记文件自动检测 ----------------------------------------------
+# 仅当命令行没有显式指定模式时才看标记文件；显式参数永远优先于标记文件。
+# 标记文件只认仓库根目录（$SCRIPT_DIR/.deploy），且由 .gitignore 忽略、不入库。
+if [[ "$DEPLOY_EXPLICIT" -eq 0 && -f "$SCRIPT_DIR/.deploy" ]]; then
+  DEPLOY=1
+  AUTO_DEPLOY_MARKER=1
+  printf '[信息] 检测到 .deploy 标记文件，自动进入部署模式（从 origin 拉取，不 push）。\n'
+fi
 
 # ---- 按模式确定拉取源（任何仓库操作之前完成） ------------------------------
 if [[ "$DEPLOY" -eq 1 ]]; then
@@ -165,18 +187,20 @@ WORKTREE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   || die "git 仓库根目录为 ${WORKTREE_ROOT}，与脚本所在目录 $SCRIPT_DIR 不一致，拒绝执行。"
 
 # 工作区保护：允许脚本自身处于未跟踪/已修改状态（用户刚拿到脚本时还没
-# git add），但任何其他文件的未提交改动都会中止。按 porcelain 精确路径过滤，
+# git add），也允许仓库根目录的 .deploy 标记文件（否则首次创建标记文件时会被
+# 当成未提交改动而中止，形成“先有标记还是先放行”的死循环）。
+# 任何其他文件的未提交改动都会中止。按 porcelain 精确路径过滤，
 # 避免误伤子目录中同名文件或其他前缀相同的文件。
 SCRIPT_REL_PATH="${BASH_SOURCE[0]##*/}"
 RAW_STATUS="$(git status --porcelain)"
 DIRTY_STATUS=""
 if [[ -n "$RAW_STATUS" ]]; then
-  DIRTY_STATUS="$(printf '%s\n' "$RAW_STATUS" | awk -v self="$SCRIPT_REL_PATH" '
+  DIRTY_STATUS="$(printf '%s\n' "$RAW_STATUS" | awk -v self="$SCRIPT_REL_PATH" -v marker=".deploy" '
     {
       path = substr($0, 4)
       parts_count = split(path, parts, " -> ")
       if (parts_count > 1) { path = parts[parts_count] }
-      if (path != self) { print }
+      if (path != self && path != marker) { print }
     }')"
 fi
 if [[ -n "$DIRTY_STATUS" ]]; then
@@ -261,6 +285,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   info "  - upstream 仅作为只读来源，脚本中不存在任何向 upstream 的 push。"
   if [[ "$DEPLOY" -eq 1 ]]; then
     info "  - 部署模式从 ${SYNC_REMOTE} 拉取（不 push），只有 fetch + merge 成功后才会启动 Docker。"
+    if [[ "$AUTO_DEPLOY_MARKER" -eq 1 ]]; then
+      info "  - 本次部署模式由仓库根目录的 .deploy 标记文件自动触发（可用 --full 覆盖）。"
+    fi
     info "  - 一旦合并冲突，立即 git merge --abort 并停止，不启动容器。"
   else
     info "  - 只有 fetch + merge + push 全部成功后才会启动 Docker。"
@@ -268,6 +295,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   fi
   printf '\n'
   info "真实执行：bash \"$SCRIPT_DIR/sync-and-start.sh\"${DEPLOY_ARG}"
+  if [[ "$AUTO_DEPLOY_MARKER" -eq 1 ]]; then
+    info "（上述部署模式由 .deploy 标记文件自动触发，无需显式传 --deploy。）"
+  fi
   exit 0
 fi
 

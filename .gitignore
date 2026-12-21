@@ -64,3 +64,6 @@ protocol-captures/
 
 # Python caches
 __pycache__/
+
+# Deployment marker (auto-enables deploy mode in sync-and-start.sh; local only)
+.deploy

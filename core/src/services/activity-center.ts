@@ -5,9 +5,9 @@ import shareRewardInstances from '../activity-data/share-reward-instances.json';
 import pendingContent from '../activity-data/pending-content.json';
 
 const LongModule = require('long');
-const { sendMsgAsync, GatewayError } = require('../utils/network');
+const { sendMsgAsync, GatewayError, getUserState } = require('../utils/network');
 const { types } = require('../utils/proto');
-const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds } = require('../config/gameConfig');
+const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds, getMutantEffectRaw } = require('../config/gameConfig');
 const { getServerTimeSec, getSystemDateKey } = require('../utils/utils');
 const { getBag, getBagItems } = require('./warehouse');
 const { getActivityWindows, getSellConditionContext } = require('./activity-windows');
@@ -328,6 +328,7 @@ const {
 const {
     getCurrentQingMeiActivity,
     claimQingMeiDailySeed,
+    purchaseQingMeiMallOffer,
     startQingMeiBrew,
     continueQingMeiBrew,
     settleQingMeiBrew,
@@ -338,6 +339,7 @@ const {
     getBag,
     getBagItems,
     getMutantEffectsByIds,
+    getMutantEffectRaw,
     getActivityWindows,
     getSystemDateKey,
     reportActivityShare,
@@ -351,6 +353,7 @@ const {
     activityWindowIsActive,
     serializeMutation,
     getActivityCenterSnapshot,
+    getUserState,
 });
 
 function readBagBalances(bagReply: any, currencyIds: string[]): Map<string, string> {
@@ -623,6 +626,7 @@ module.exports = {
     claimClaimableSolarTerms,
     getCurrentQingMeiActivity,
     claimQingMeiDailySeed,
+    purchaseQingMeiMallOffer,
     startQingMeiBrew,
     continueQingMeiBrew,
     settleQingMeiBrew,
@@ -678,4 +682,3 @@ module.exports = {
     withdrawTravelDog: travelService.withdrawTravelDog,
     deployTravelDog: travelService.deployTravelDog,
 };
-

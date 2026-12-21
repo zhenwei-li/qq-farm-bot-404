@@ -13,6 +13,15 @@ const ROUTES: Record<string, [string, string, string, string?]> = {
     facility: ['homesteadpb.HomesteadService', 'GetFacilityDetail', 'RanchGetFacilityDetail'],
     // 21 级开放的棚需要单独激活（state=3 → 1），光靠 upgrade 不会自动解锁。
     activateShed: ['homesteadpb.HomesteadService', 'ActivateFacility', 'RanchActivateFacility'],
+    activateFacility: ['homesteadpb.HomesteadService', 'ActivateFacility', 'RanchActivateFacility'],
+    lab: ['ranchlabpb.RanchLabService', 'GetLabInfo', 'RanchGetLabInfo'],
+    research: ['ranchlabpb.RanchLabService', 'ResearchAnimal', 'RanchResearchAnimal'],
+    decor: ['ranchdecorpb.RanchDecorService', 'GetRanchDecorPanel', 'RanchGetRanchDecorPanel'],
+    placeDecor: ['ranchdecorpb.RanchDecorService', 'PlaceDecor', 'RanchPlaceDecor'],
+    recallDecor: ['ranchdecorpb.RanchDecorService', 'RecallDecor', 'RanchRecallDecor'],
+    // 方法名与消息名以 2026-12-20 抓包为准：ClaimDecorRewards（复数），
+    // proto 消息 ClaimDecorRewardsRequest/Reply 自动注册为 RanchClaimDecorRewards*。
+    claimDecorReward: ['ranchdecorpb.RanchDecorService', 'ClaimDecorRewards', 'RanchClaimDecorRewards'],
     upgrade: ['homesteadpb.HomesteadService', 'UpgradeBuilding', 'RanchUpgradeBuilding'],
     // 沙漏（1006）加速：扣的是沙漏秒数，减的是建筑升级剩余时间。
     speedUpUpgrade: ['homesteadpb.HomesteadService', 'SpeedUpBuildingUpgrade', 'RanchSpeedUpBuildingUpgrade'],
@@ -40,6 +49,7 @@ const ROUTES: Record<string, [string, string, string, string?]> = {
     unlockItems: ['itempb.ItemService', 'UnlockItems', 'UnlockItems', 'UnlockItemsReply'],
     sell: ['itempb.ItemService', 'Sell', 'RanchSell'],
     useCan: ['itempb.ItemService', 'Use', 'RanchUse'],
+    useItem: ['itempb.ItemService', 'Use', 'Use', 'UseReply'],
     // 读取集市轮次状态：RotationShopNotify 只推送到访，具体场次/时间要从 ShopProfiles 拉。
     shopProfiles: ['shoppb.ShopService', 'ShopProfiles', 'ShopProfiles'],
     shop: ['shoppb.ShopService', 'ShopInfo', 'ShopInfo'],
@@ -97,13 +107,36 @@ function inScene(run: (cells: any) => Promise<any>): Promise<any> {
                     // 调用方取消后仍在原队列任务中恢复场景。
                     await runWithSendContext({ check: () => null, onSent: () => {} }, () => network.loginGameScene(previous));
                 } catch (error: any) {
-                    logWarn('牧场', `恢复场景 ${previous} 失败：${error.message}`, { module: 'ranch', event: 'ranch_scene_restore' });
-                    network.invalidateGameScene('牧场操作结束后场景恢复未确认，需要重新登录');
-                    if (result) Object.assign(result, { sceneRestored: false, refreshRequired: true, notice: '场景恢复未确认，账号需重新登录；请刷新核对操作结果' });
+                    /**
+                     * 农场与牧场共用同一条 WebSocket 和全局场景，无法并行：进入牧场后必须在 finally
+                     * 切回原场景。恢复场景用的 PlayerSceneLogin 恰恰是网关拥塞时最容易超时的请求。
+                     * 旧实现一失败就 invalidateGameScene 强制断线重登，会形成「拥塞 → 场景恢复超时
+                     * → 断线重连 → 后台任务再次挤满网关」的死循环。
+                     * 这里改为失败后重试一次，仍失败只标记需要刷新核对，把连接留给其它模块继续用。
+                     */
+                    let restored = false;
+                    let lastError: any = error;
+                    for (let attempt = 0; attempt < 2 && !restored; attempt++) {
+                        try {
+                            await runWithSendContext({ check: () => null, onSent: () => {} }, () => network.loginGameScene(previous));
+                            restored = true;
+                        } catch (retryError: any) {
+                            lastError = retryError;
+                            logWarn('牧场', `恢复场景 ${previous} 重试仍失败：${retryError.message}`, { module: 'ranch', event: 'ranch_scene_restore_retry' });
+                        }
+                    }
+                    if (!restored) {
+                        logWarn('牧场', `恢复场景 ${previous} 失败：${lastError?.message || lastError}`, { module: 'ranch', event: 'ranch_scene_restore' });
+                        if (result) Object.assign(result, {
+                            sceneRestored: false,
+                            refreshRequired: true,
+                            notice: '场景恢复未确认，请刷新页面核对操作结果',
+                        });
+                    }
                 }
             }
         }
-    });
+    }, { skipGap: true });
 }
 
 module.exports = { rpc, inScene, isUnlocked };

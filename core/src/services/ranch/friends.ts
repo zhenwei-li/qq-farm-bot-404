@@ -63,9 +63,17 @@ async function withFriendVisit(hostGid: unknown, run: (entry: any, host: string)
                 try {
                     await runWithSendContext({ check: () => null, onSent: () => {} }, () => rpc('leaveFriend', { host_gid: host }));
                 } catch (error: any) {
+                    /**
+                     * 农场与牧场共用同一条 WebSocket，好友牧场离场失败同样不能强制断线重登：
+                     * 离场请求在网关拥塞时最先超时，断线重连又会立刻堆回后台请求，形成掉线死循环。
+                     * 只标记需要刷新核对，把连接留给其它模块继续用。
+                     */
                     logWarn('牧场', `离开好友牧场失败：${error.message}`, { module: 'ranch', event: 'ranch_friend_leave' });
-                    network.invalidateGameScene('好友牧场离场未确认，需要重新登录');
-                    if (result) Object.assign(result, { sceneRestored: false, refreshRequired: true, notice: '好友牧场离场未确认，账号需重新登录；请核对操作结果' });
+                    if (result) Object.assign(result, {
+                        sceneRestored: false,
+                        refreshRequired: true,
+                        notice: '好友牧场离场未确认，请刷新页面核对操作结果',
+                    });
                 }
             }
         }

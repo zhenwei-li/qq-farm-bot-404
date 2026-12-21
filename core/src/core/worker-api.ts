@@ -74,7 +74,7 @@ export interface WorkerApiDispatcherDependencies {
     isReady: () => boolean;
     applyRuntimeConfig: (snapshot: any, syncNow?: boolean) => number;
     getAutomation: () => any;
-    runExclusiveAutomationTask: (name: string, task: () => Promise<void>) => Promise<void>;
+    runExclusiveAutomationTask: (name: string, task: () => Promise<void>, options?: { skipGap?: boolean }) => Promise<void>;
     sendToMaster: (payload: Record<string, any>) => void;
     getDailyGiftOverview: (propagateErrors?: boolean) => Promise<any>;
     getSchedulerRegistrySnapshot: () => any;
@@ -405,6 +405,9 @@ export class WorkerApiDispatcher {
                 case 'claimQingMeiDailySeed':
                     result = await require('../services/activity-center').claimQingMeiDailySeed();
                     break;
+                case 'purchaseQingMeiMallOffer':
+                    result = await require('../services/activity-center').purchaseQingMeiMallOffer(args[0]);
+                    break;
                 case 'startQingMeiBrew':
                     result = await require('../services/activity-center').startQingMeiBrew(args[0]);
                     break;
@@ -674,7 +677,7 @@ export class WorkerApiDispatcher {
                     // 只读接口不进自动化互斥队列，立即执行；网络层前台班次自带保留槽位。
                     await dispatchPanelMethod();
                 } else {
-                    await d.runExclusiveAutomationTask(`api:${method}`, dispatchPanelMethod);
+                    await d.runExclusiveAutomationTask(`api:${method}`, dispatchPanelMethod, { skipGap: true });
                 }
             }
         } catch (e: any) {

@@ -78,6 +78,7 @@ usage() {
   4. git merge --no-edit origin/main（冲突则 abort 并停止）
   5. bash ./compose.sh up -d --build
   说明：不执行 git push；默认从 origin(fork) 拉取，可用 SYNC_SOURCE=upstream 切换。
+  工作区：已跟踪文件有未提交改动仍会中止；未跟踪文件（临时文件/误建文件）只告警不阻断。
 
 自动部署模式（仓库根目录的 .deploy 标记文件）：存在该文件且无参数运行时，自动进入
   部署模式（等同于 --deploy，从 origin 拉取，不 push），无需每次敲 --deploy。
@@ -186,27 +187,56 @@ WORKTREE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [[ "$WORKTREE_ROOT" == "$SCRIPT_DIR" ]] \
   || die "git 仓库根目录为 ${WORKTREE_ROOT}，与脚本所在目录 $SCRIPT_DIR 不一致，拒绝执行。"
 
-# 工作区保护：允许脚本自身处于未跟踪/已修改状态（用户刚拿到脚本时还没
-# git add），也允许仓库根目录的 .deploy 标记文件（否则首次创建标记文件时会被
-# 当成未提交改动而中止，形成“先有标记还是先放行”的死循环）。
-# 任何其他文件的未提交改动都会中止。按 porcelain 精确路径过滤，
-# 避免误伤子目录中同名文件或其他前缀相同的文件。
+# 工作区保护：
+#   - 已跟踪文件的任何未提交改动（修改/暂存/删除/冲突）一律中止，避免合并覆盖本地修改。
+#   - 允许脚本自身处于未跟踪/已修改状态（用户刚拿到脚本时还没 git add），也允许仓库根目录
+#     的 .deploy 标记文件（否则首次创建标记文件时会被当成未提交改动而中止，形成死循环）。
+#   - 未跟踪文件：完整模式（默认，会 push）下仍然中止，提醒别漏提交新文件；
+#     部署模式下只告警不阻断（部署机不产生源码，临时文件/误建文件不该挡住部署）。
+#     若未跟踪文件与合入内容重名，git merge 自身会安全报错中止，不会覆盖文件。
+# 按 porcelain 逐行解析，避免误伤子目录中同名文件或其他前缀相同的文件。
 SCRIPT_REL_PATH="${BASH_SOURCE[0]##*/}"
 RAW_STATUS="$(git status --porcelain)"
-DIRTY_STATUS=""
+TRACKED_DIRTY=""
+UNTRACKED_FILES=""
 if [[ -n "$RAW_STATUS" ]]; then
-  DIRTY_STATUS="$(printf '%s\n' "$RAW_STATUS" | awk -v self="$SCRIPT_REL_PATH" -v marker=".deploy" '
-    {
-      path = substr($0, 4)
-      parts_count = split(path, parts, " -> ")
-      if (parts_count > 1) { path = parts[parts_count] }
-      if (path != self && path != marker) { print }
-    }')"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    xy="${line:0:2}"
+    path="${line:3}"
+    case "$path" in
+      *' -> '*) path="${path##* -> }" ;;
+    esac
+    if [[ "$path" == "$SCRIPT_REL_PATH" || "$path" == ".deploy" ]]; then
+      continue
+    fi
+    if [[ "$xy" == "??" ]]; then
+      UNTRACKED_FILES+="${UNTRACKED_FILES:+$'\n'}${path}"
+    else
+      TRACKED_DIRTY+="${TRACKED_DIRTY:+$'\n'}${line}"
+    fi
+  done <<< "$RAW_STATUS"
 fi
-if [[ -n "$DIRTY_STATUS" ]]; then
+
+if [[ -n "$TRACKED_DIRTY" ]]; then
   printf '%s[错误]%s 工作区存在未提交改动，已中止以保护你的本地修改：\n' "$RED" "$RESET" >&2
   git status --short >&2
   exit 1
+fi
+
+if [[ -n "$UNTRACKED_FILES" ]]; then
+  if [[ "$DEPLOY" -eq 1 ]]; then
+    warn "仓库目录存在未跟踪文件，部署模式忽略它们继续执行："
+    printf '%s\n' "$UNTRACKED_FILES" | awk '{ print "       ?? " $0 }' >&2
+    info "如需清理，请先确认内容：git status --short；确认无用再删除或移出仓库。"
+  else
+    printf '%s[错误]%s 工作区存在未跟踪文件，已中止（避免漏提交新文件后直接部署）：\n' "$RED" "$RESET" >&2
+    git status --short >&2
+    printf '%s\n' \
+      "提示：需要提交请 git add 后 commit；临时文件请删除或移出仓库。" \
+      "      部署机可在仓库根目录 touch .deploy 后无参数运行，未跟踪文件将只告警不阻断。" >&2
+    exit 1
+  fi
 fi
 
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
@@ -249,7 +279,7 @@ if [[ "$NEEDS_UPSTREAM" -eq 1 ]]; then
 fi
 
 info "项目根目录：$SCRIPT_DIR"
-info "当前分支：${CURRENT_BRANCH}（工作区干净）"
+info "当前分支：${CURRENT_BRANCH}（已跟踪文件无未提交改动）"
 if [[ "$DEPLOY" -eq 1 ]]; then
   info "运行模式：部署模式（--deploy），从 ${SYNC_REMOTE} 拉取，不 push。"
   if [[ "$NEEDS_UPSTREAM" -eq 0 ]]; then

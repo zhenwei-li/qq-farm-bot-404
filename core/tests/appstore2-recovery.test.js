@@ -762,7 +762,11 @@ test('停服清理：应用宝2预检和连回定时器全部撤销，在途结�
             return checkpoint;
         },
     });
-    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), true);
+    // 保活独立挂载；Worker 仍在运行时统一守卫直接拒绝排程，避免重复顶号。
+    h.service.rescheduleAll();
+    assert.equal(h.scheduler.has('wx_keepalive_1'), true);
+    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
+    assert.equal(h.scheduler.has('relogin_1'), false);
     const keepaliveTask = h.scheduler.tasks.get('wx_keepalive_1');
     const runningPreflight = keepaliveTask.fn();
     await enteredPromise;

@@ -7,6 +7,9 @@ export interface WxKickoutReloginConfig {
   delayMinutes: number
   dailyLimit: number
   validUntil: string
+  reconnectOnDisconnect: boolean
+  patrolIntervalMinutes: number
+  cooldownMinutes: number
 }
 
 export interface WxKickoutReloginStatus {
@@ -23,6 +26,13 @@ export interface WxKickoutReloginStatus {
   delayMinutes?: number
   dailyLimit?: number
   validUntil?: string
+  reconnectOnDisconnect?: boolean
+  patrolEnabled?: boolean
+  patrolIntervalMinutes?: number
+  cooldownMinutes?: number
+  cooldownUntil?: number
+  lastReason?: string
+  lastReconnectAt?: number
 }
 
 const DEFAULT_CONFIG: WxKickoutReloginConfig = {
@@ -30,6 +40,9 @@ const DEFAULT_CONFIG: WxKickoutReloginConfig = {
   delayMinutes: 0,
   dailyLimit: 5,
   validUntil: '',
+  reconnectOnDisconnect: true,
+  patrolIntervalMinutes: 20,
+  cooldownMinutes: 10,
 }
 
 const DEFAULT_STATUS: WxKickoutReloginStatus = {
@@ -43,6 +56,13 @@ const DEFAULT_STATUS: WxKickoutReloginStatus = {
   failures: 0,
   expiresAt: 0,
   lastSuccessAt: 0,
+  reconnectOnDisconnect: true,
+  patrolEnabled: false,
+  patrolIntervalMinutes: 20,
+  cooldownMinutes: 10,
+  cooldownUntil: 0,
+  lastReason: '',
+  lastReconnectAt: 0,
 }
 
 const STATUS_POLL_MS = 60_000
@@ -66,6 +86,11 @@ function normalizeConfig(raw: any): WxKickoutReloginConfig {
     delayMinutes: clampInt(source.delayMinutes, 0, 4320, DEFAULT_CONFIG.delayMinutes),
     dailyLimit: clampInt(source.dailyLimit, 0, 999, DEFAULT_CONFIG.dailyLimit),
     validUntil: typeof source.validUntil === 'string' ? source.validUntil : '',
+    reconnectOnDisconnect: typeof source.reconnectOnDisconnect === 'boolean'
+      ? source.reconnectOnDisconnect
+      : DEFAULT_CONFIG.reconnectOnDisconnect,
+    patrolIntervalMinutes: clampInt(source.patrolIntervalMinutes, 0, 1440, DEFAULT_CONFIG.patrolIntervalMinutes),
+    cooldownMinutes: clampInt(source.cooldownMinutes, 0, 240, DEFAULT_CONFIG.cooldownMinutes),
   }
 }
 

@@ -22,7 +22,19 @@ function fakeScheduler(nowRef) {
     return {
         tasks,
         setTimeoutTask(name, delay, fn) {
-            tasks.set(name, { name, delay, fn, nextRunAt: nowRef.value + delay });
+            tasks.set(name, { name, kind: 'timeout', delay, fn, nextRunAt: nowRef.value + delay });
+            return { name };
+        },
+        setIntervalTask(name, interval, fn, options = {}) {
+            const phaseMs = Number(options.phaseMs) || 0;
+            tasks.set(name, {
+                name,
+                kind: 'interval',
+                interval,
+                phaseMs,
+                fn,
+                nextRunAt: nowRef.value + phaseMs + interval,
+            });
             return { name };
         },
         clear(name) {
@@ -49,7 +61,7 @@ function fakeScheduler(nowRef) {
             try {
                 await task.fn();
             } finally {
-                if (tasks.get(name) === task) tasks.delete(name);
+                if (task.kind === 'timeout' && tasks.get(name) === task) tasks.delete(name);
             }
             return true;
         },
@@ -61,7 +73,7 @@ function createHarness(options = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-recovery-'));
     const filePath = path.join(dir, 'data', 'wx-credentials.json');
     const credentialStore = createWxCredentialStore({ filePath, now: () => nowRef.value });
-    const accounts = [{ id: '1', name: '微信一号', code: 'old-code', platform: 'wx' }];
+    const accounts = [{ id: '1', name: '微信一号', code: 'old-code', platform: 'wx', autoStart: true }];
     const settings = {
         wxKickoutRelogin: {
             ...DEFAULT_WX_KICKOUT_RELOGIN,
@@ -393,12 +405,17 @@ test('并发换码只执行一次；服务端返回旧 Code 时绝不重放', as
     assert.equal(replay.logs.some(entry => entry.action === 'auto_relogin_failed'), true);
 });
 
-test('仅被踢/WS 400 触发；非微信、无凭据、普通断线和开关关闭都不排程', t => {
+test('被踢、WS 400 与普通断线触发；非微信、未登录、手动停止、开关关闭、无凭据或阻断都不排程', t => {
     const h = createHarness();
     t.after(h.cleanup);
-    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'heartbeat_timeout' }), false);
+    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'heartbeat_timeout', wasLoginReady: true }), true);
+    assert.equal(h.scheduler.getDelay('relogin_1'), 10 * MINUTE);
+    h.service.onManualStop('1');
+    assert.equal(h.scheduler.has('relogin_1'), false);
+
     assert.equal(h.service.onTerminalEvent('1', 'ws_400', { code: 400 }), true);
     h.service.onManualStop('1');
+    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'ws_close', wasLoginReady: false }), false);
 
     h.accounts[0].platform = 'qq';
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
@@ -408,23 +425,34 @@ test('仅被踢/WS 400 触发；非微信、无凭据、普通断线和开关关
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
     h.settings.wxKickoutRelogin.enabled = true;
 
+    h.settings.wxKickoutRelogin.reconnectOnDisconnect = false;
+    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'ws_close', wasLoginReady: true }), false);
+    h.settings.wxKickoutRelogin.reconnectOnDisconnect = true;
+
+    h.credentialStore.markBlocked('1');
+    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
+    assert.equal(h.scheduler.has('relogin_1'), false);
+    h.credentialStore.clearBlocked('1');
+
     h.credentialStore.delete('1');
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
     assert.equal(h.scheduler.has('relogin_1'), false);
 });
 
-test('启动时只恢复长凭据保活；关闭开关只清除已排程任务', t => {
+test('启动时恢复长凭据保活与兜底巡检；关闭开关清除排程与巡检，保留保活', t => {
     const h = createHarness();
     t.after(h.cleanup);
     assert.equal(h.service.rescheduleAll(), 1);
     assert.equal(h.scheduler.has('wx_keepalive_1'), true);
     assert.equal(h.scheduler.has('relogin_1'), false);
+    assert.equal(h.scheduler.has('wx_patrol_1'), true);
     assert.equal(h.issued.length, 0);
 
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), true);
     h.settings.wxKickoutRelogin.enabled = false;
     assert.equal(h.service.rescheduleAll(), 0);
     assert.equal(h.scheduler.has('relogin_1'), false);
+    assert.equal(h.scheduler.has('wx_patrol_1'), false);
     assert.equal(h.scheduler.has('wx_keepalive_1'), true);
 });
 
@@ -509,8 +537,7 @@ test('Worker 未真正停机时跳过恢复，不消耗预算反复重排', asyn
     const h = createHarness();
     t.after(h.cleanup);
     h.setRunning(true);
-    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), true);
-    await h.scheduler.run('relogin_1');
+    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
     assert.equal(h.issued.length, 0);
     assert.equal(h.started.length, 0);
     assert.equal(h.scheduler.has('relogin_1'), false);

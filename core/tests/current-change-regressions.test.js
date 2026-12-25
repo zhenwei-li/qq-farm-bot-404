@@ -77,7 +77,7 @@ function createRecoveryHarness(t, options = {}) {
         now: () => NOW,
     });
     credentialStore.set('1', CREDENTIAL);
-    const accounts = [{ id: '1', name: '微信一号', code: 'old-code', platform: 'wx' }];
+    const accounts = [{ id: '1', name: '微信一号', code: 'old-code', platform: 'wx', autoStart: true }];
     const settings = {
         wxKickoutRelogin: {
             enabled: true,

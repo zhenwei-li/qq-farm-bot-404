@@ -217,6 +217,10 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
             startAdminServer(dataProvider);
         }
 
+        // 刷新兜底巡检宽限期，避免与本次 startPersistedAccounts 的启动/换码并发。
+        if (wxRecovery && typeof wxRecovery.armPatrolGrace === 'function') {
+            wxRecovery.armPatrolGrace();
+        }
         if (shouldAutoStartAccounts) {
             await startAllAccounts();
         }

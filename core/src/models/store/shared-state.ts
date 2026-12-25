@@ -73,6 +73,9 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
         delayMinutes: 0,
         dailyLimit: 5,
         validUntil: '',
+        reconnectOnDisconnect: true,
+        patrolIntervalMinutes: 20,
+        cooldownMinutes: 10,
     },
 };
 

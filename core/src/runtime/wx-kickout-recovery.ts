@@ -32,6 +32,9 @@ const KEEPALIVE_MIGRATION_MAX_MS = 8_000;
 const KEEPALIVE_RETRY_BASE_MS = 5 * 60_000;
 const KEEPALIVE_RETRY_MAX_MS = 20 * 60_000;
 const CREDENTIAL_NEAR_EXPIRY_MS = KEEPALIVE_AHEAD_MAX_MS;
+/** 引擎启动宽限期：避免巡检与 startPersistedAccounts 的启动/换码并发。 */
+const PATROL_START_GRACE_MS = 120_000;
+const MINUTE_MS = 60_000;
 
 interface RecoveryDeps {
     store: any;
@@ -83,7 +86,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
     const codeRefreshInFlight = new Map<string, Promise<CodeRefreshResult>>();
     const credentialLocks = new Map<string, Promise<any>>();
     const keepaliveFailures = new Map<string, number>();
+    const lastReconnectAt = new Map<string, number>();
+    const lastReason = new Map<string, string>();
     const preflightGovernor = createPreflightGovernor(now);
+    let patrolGraceUntil = now() + PATROL_START_GRACE_MS;
     let shutdownRequested = false;
     let shutdownEpoch = 0;
     // 关闭开关时递增，用于取消已经发出网络请求的自动连回；不复用 generation，
@@ -167,6 +173,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         return `wx_keepalive_${keyOf(accountId)}`;
     }
 
+    function patrolTaskName(accountId: string): string {
+        return `wx_patrol_${keyOf(accountId)}`;
+    }
+
     function isBlocked(accountId: string): boolean {
         try {
             return credentialStore.isBlocked(accountId) === true;
@@ -180,11 +190,36 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         pending.delete(keyOf(accountId));
     }
 
+    function clearPatrol(accountId: string): void {
+        scheduler.clear(patrolTaskName(accountId));
+    }
+
+    function armPatrolGrace(): void {
+        patrolGraceUntil = now() + PATROL_START_GRACE_MS;
+    }
+
+    function cooldownUntilOf(accountId: string, cfg: any): number {
+        const cooldownMinutes = Math.max(0, Math.floor(Number(cfg?.cooldownMinutes) || 0));
+        if (cooldownMinutes <= 0) return 0;
+        const at = lastReconnectAt.get(keyOf(accountId)) || 0;
+        return at > 0 ? at + cooldownMinutes * MINUTE_MS : 0;
+    }
+
+    function isInCooldown(accountId: string, cfg: any, at = now()): boolean {
+        const until = cooldownUntilOf(accountId, cfg);
+        return until > 0 && at < until;
+    }
+
+    function noteReconnectSuccess(accountId: string): void {
+        lastReconnectAt.set(keyOf(accountId), now());
+    }
+
     function blockCredential(accountId: string, accountName = ''): void {
         const key = keyOf(accountId);
         try { credentialStore.markBlocked(key); } catch {}
         scheduler.clear(reloginTaskName(key));
         scheduler.clear(keepaliveTaskName(key));
+        clearPatrol(key);
         pending.delete(key);
         bumpGeneration(key);
         safeAccountLog('wx_credential_blocked', '微信授权已明确失效，请重新扫码后再启用自动连回', key, accountName);
@@ -624,6 +659,7 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
                 const started = startWorker(persisted);
                 if (started === false) throw new Error('账号启动被拒绝');
                 if (recovery) recovery.failures = 0;
+                noteReconnectSuccess(key);
                 keepaliveFailures.delete(key);
                 clearRelogin(key);
                 safeAccountLog('auto_relogin', `自动换取新 Code 并重新连接成功: ${account.name}`, key, account.name, { reason, provider: 'appstore2' });
@@ -686,7 +722,8 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         try { record = credentialStore.get(key); } catch { return failed; }
         if (!record || !record.loginBuffer || isBlocked(key)) return failed;
         const expectedGeneration = generation(key);
-        const stillCurrent = () => isCurrent(key, expectedGeneration)
+        const stillCurrent = () => !shutdownRequested
+            && isCurrent(key, expectedGeneration)
             && (mode !== 'relogin' || isReloginCurrent(epoch));
         const recovery = mode === 'relogin' ? getRecovery(key) : null;
         if (recovery && isReloginBudgetExhausted(cfg, recovery)) {
@@ -746,6 +783,7 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
                 const started = startWorker(persisted);
                 if (started === false) throw new Error('账号启动被拒绝');
                 if (recovery) recovery.failures = 0;
+                noteReconnectSuccess(key);
                 keepaliveFailures.delete(key);
                 clearRelogin(key);
                 safeAccountLog('auto_relogin', `自动换取新 Code 并重新连接成功: ${account.name}`, key, account.name, { reason });
@@ -810,51 +848,103 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         return result.ok ? result.account : null;
     }
 
-    function scheduleKickoutRelogin(accountId: string, reason: string, details: any = {}): boolean {
+    function credentialStatusOf(accountId: string): any {
+        try {
+            return credentialStore.describe(accountId) || {};
+        } catch {
+            return {};
+        }
+    }
+
+    interface ReconnectGuard {
+        active?: boolean;
+        cfg?: any;
+        account?: any;
+        record?: any;
+        recovery?: { date: string; attempts: number; failures: number };
+        delayMs?: number;
+        custom?: boolean;
+    }
+
+    /** 所有自动连回入口共用的守卫，避免手动停止/运行中/冷却/预算外账号被拉起。 */
+    function checkReconnectGuards(accountId: string, reason: string, details: any = {}): ReconnectGuard | null {
         const key = keyOf(accountId);
         const cfg = getConfig();
-        if (!cfg.enabled) return false;
+        if (shutdownRequested) return null;
+        if (!cfg.enabled) return null;
         const account = findAccount(key);
-        if (!account || !isWxPlatform(account.platform)) return false;
+        if (!account || !isWxPlatform(account.platform)) return null;
+        if (account.autoStart !== true) {
+            safeAccountLog('auto_relogin_skipped', '账号已手动停止，跳过自动连回', key, account.name || '', { reason });
+            return null;
+        }
+        if (isAccountRunningForRecovery(key)) {
+            safeAccountLog('auto_relogin_skipped', '账号仍在运行，已跳过本次自动连回', key, account.name || '', { reason });
+            return null;
+        }
+        // 换码请求在途或同账号已排程时不重复排程；pending/scheduler 守卫无法覆盖 timer 回调已启动的阶段。
+        if (codeRefreshInFlight.has(key)) return { active: true };
+        if (pending.has(key) && typeof scheduler.has === 'function' && scheduler.has(reloginTaskName(key))) {
+            return { active: true };
+        }
         let record: any;
-        try { record = credentialStore.get(key); } catch { return false; }
+        try { record = credentialStore.get(key); } catch { return null; }
         if (!record || !record.loginBuffer) {
             safeAccountLog('auto_relogin_unavailable', '该账号没有可复用的微信凭据，请重新扫码一次后再启用自动连回', key, account.name);
-            return false;
+            return null;
         }
         // 雷电这类一次性票据没有刷新能力，排程只会反复失败，直接提示重扫。
         if (!getChannel(record.provider).canRefresh || !record.refreshToken) {
             safeAccountLog('auto_relogin_unavailable', '该账号的扫码渠道不支持自动续期，掉线后需要重新扫码', key, account.name, { reason });
-            return false;
+            return null;
         }
-        if (isBlocked(key)) {
+        const status = credentialStatusOf(key);
+        if (!status.bound || !status.credentialReady || status.blocked || isBlocked(key)) {
             safeAccountLog('auto_relogin_blocked', '微信授权已失效，无法自动连回，请在面板重新扫码登录', key, account.name, { reason });
-            return false;
+            return null;
         }
-        // 换码请求在途时不要重复排程；pending/scheduler 守卫无法覆盖 timer 回调已启动的阶段。
-        if (codeRefreshInFlight.has(key)) return true;
-        if (pending.has(key) && typeof scheduler.has === 'function' && scheduler.has(reloginTaskName(key))) return true;
         const recovery = getRecovery(key);
         if (isReloginBudgetExhausted(cfg, recovery)) {
             safeAccountLog('auto_relogin_blocked', '自动连回已达每日上限或连续失败熔断，请检查网络或重新扫码', key, account.name, {
                 reason, attempts: recovery.attempts, failures: recovery.failures, dailyLimit: cfg.dailyLimit,
                 provider: String(record.provider || 'appstore'),
             });
-            return false;
+            return null;
         }
-        const delayMs = resolveKickoutDelayMs(cfg, recovery.attempts, now());
-        const custom = isCustomDelayActive(cfg, now());
+        if (isInCooldown(key, cfg)) {
+            safeAccountLog('auto_relogin_skipped', '自动连回处于冷却期，已跳过本次排程', key, account.name || '', {
+                reason, cooldownUntil: cooldownUntilOf(key, cfg),
+            });
+            return null;
+        }
+        return {
+            cfg,
+            account,
+            record,
+            recovery,
+            delayMs: resolveKickoutDelayMs(cfg, recovery.attempts, now(), { source: reason, random }),
+            custom: isCustomDelayActive(cfg, now()),
+        };
+    }
+
+    function scheduleKickoutRelogin(accountId: string, reason: string, details: any = {}): boolean {
+        const key = keyOf(accountId);
+        const guard = checkReconnectGuards(key, reason, details);
+        if (!guard) return false;
+        if (guard.active) return true;
+        const { cfg, account, recovery, delayMs, custom } = guard;
         const expectedGeneration = generation(key);
         const stillCurrent = () => isCurrent(key, expectedGeneration);
         const epoch = reloginEpoch;
         scheduler.clear(reloginTaskName(key));
         pending.set(key, { reason, details });
-        scheduler.setTimeoutTask(reloginTaskName(key), delayMs, async () => {
+        lastReason.set(key, reason);
+        scheduler.setTimeoutTask(reloginTaskName(key), Number(delayMs) || 0, async () => {
             pending.delete(key);
             if (!stillCurrent() || !isReloginCurrent(epoch)) return;
             // Worker 未真正停机时不消耗每日预算反复重试，等后续离线事件重新排程。
-            if (typeof isAccountRunning === 'function' && isAccountRunning(key)) {
-                safeAccountLog('auto_relogin_skipped', '账号仍在运行，已跳过本次自动连回', key, account.name, { reason });
+            if (isAccountRunningForRecovery(key)) {
+                safeAccountLog('auto_relogin_skipped', '账号仍在运行，已跳过本次自动连回', key, account?.name || '', { reason });
                 return;
             }
             try {
@@ -866,21 +956,71 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         });
         // 等待期间只滚动长凭据，不提前申请 Code 或启动 Worker。
         armKeepalive(key, 'normal');
-        const delayText = `${custom ? '自定义 ' : ''}${formatDelay(delayMs)}`;
-        safeAccountLog('kickout_relogin_scheduled', `被踢下线或登录态失效，${delayText}后自动连回（今日第 ${recovery.attempts + 1} 次）`, key, account.name, {
-            reason, delayMs, attempt: recovery.attempts + 1, custom,
+        const delayText = `${custom ? '自定义 ' : ''}${formatDelay(Number(delayMs) || 0)}`;
+        const attempt = (recovery?.attempts || 0) + 1;
+        safeAccountLog('kickout_relogin_scheduled', `账号断线，${delayText}后自动连回（今日第 ${attempt} 次）`, key, account?.name || '', {
+            reason, delayMs, attempt, custom,
         });
-        safeLog('系统', `账号 ${account.name} ${delayText}后自动尝试连回`, {
-            accountId: key, accountName: account.name, reason, delayMs, attempt: recovery.attempts + 1,
+        safeLog('系统', `账号 ${account?.name || key} ${delayText}后自动尝试连回`, {
+            accountId: key, accountName: account?.name || '', reason, delayMs, attempt,
         });
         return true;
+    }
+
+    /** 低频兜底巡检：仅转交 scheduleKickoutRelogin，绝不直接换 Code 或启动 Worker。 */
+    function armOfflinePatrol(accountId: string): boolean {
+        const key = keyOf(accountId);
+        clearPatrol(key);
+        const cfg = getConfig();
+        if (shutdownRequested || !cfg.enabled || cfg.patrolIntervalMinutes <= 0) return false;
+        if (typeof scheduler.setIntervalTask !== 'function') return false;
+        const account = findAccount(key);
+        if (!account || !isWxPlatform(account.platform) || account.autoStart !== true || isBlocked(key)) return false;
+        let record: any;
+        try { record = credentialStore.get(key); } catch { return false; }
+        if (!record || !record.loginBuffer || !record.refreshToken || !getChannel(record.provider).canRefresh) return false;
+        const status = credentialStatusOf(key);
+        if (!status.bound || !status.credentialReady || status.blocked) return false;
+        const intervalMs = cfg.patrolIntervalMinutes * MINUTE_MS;
+        const phaseMs = Math.floor(randomBetween(0, Math.floor(intervalMs / 3)));
+        const expectedGeneration = generation(key);
+        const epoch = shutdownEpoch;
+        const handle = scheduler.setIntervalTask(patrolTaskName(key), intervalMs, () => {
+            runOfflinePatrol(key, expectedGeneration, epoch);
+        }, { phaseMs, preventOverlap: true });
+        if (handle && typeof handle.unref === 'function') handle.unref();
+        return true;
+    }
+
+    function runOfflinePatrol(accountId: string, expectedGeneration: number, epoch: number): void {
+        const key = keyOf(accountId);
+        if (shutdownRequested || shutdownEpoch !== epoch || !isCurrent(key, expectedGeneration)) return;
+        const cfg = getConfig();
+        if (!cfg.enabled || cfg.patrolIntervalMinutes <= 0) return;
+        if (now() < patrolGraceUntil) return;
+        if (isAccountRunningForRecovery(key) || pending.has(key) || codeRefreshInFlight.has(key)) return;
+        if (scheduleKickoutRelogin(key, 'patrol')) {
+            const account = findAccount(key);
+            safeAccountLog('patrol_reconnect_scheduled', `兜底巡检发现账号未运行，已排程自动连回: ${account?.name || key}`, key, account?.name || '', {
+                reason: 'patrol',
+            });
+        }
     }
 
     function onTerminalEvent(accountId: string, kind: string, payload: any = {}): boolean {
         const key = keyOf(accountId);
         if (kind === 'kickout') return scheduleKickoutRelogin(key, 'kickout', payload);
-        // WS 400 表示旧登录态已被拒绝；普通 ws_close / heartbeat_timeout 保持既有停止策略。
         if (kind === 'ws_400') return scheduleKickoutRelogin(key, 'ws_400', payload);
+        if (kind === 'disconnect') {
+            const cfg = getConfig();
+            if (!cfg.enabled || !cfg.reconnectOnDisconnect) return false;
+            // 登录从未成功即断开（例如一次性 Code 无效）时普通断线不排程，避免无意义重试。
+            if (payload && payload.wasLoginReady === false) {
+                safeAccountLog('auto_relogin_skipped', '登录尚未成功即断开，跳过普通断线自动连回', key, findAccount(key)?.name || '', { reason: 'disconnect' });
+                return false;
+            }
+            return scheduleKickoutRelogin(key, 'disconnect', payload);
+        }
         return false;
     }
 
@@ -888,12 +1028,16 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         const key = keyOf(accountId);
         bumpGeneration(key);
         clearRelogin(key);
+        clearPatrol(key);
         scheduler.clear(keepaliveTaskName(key));
         keepaliveFailures.delete(key);
         preflightGovernor.resetAccount(key);
         recoveryState.delete(key);
+        lastReconnectAt.delete(key);
+        lastReason.delete(key);
         try { credentialStore.clearBlocked(key); } catch {}
         armKeepalive(key, 'normal');
+        armOfflinePatrol(key);
         const account = findAccount(key);
         safeAccountLog('wx_credential_bound', '已保存微信自动连回凭据', key, account?.name || '');
         return getStatus(key);
@@ -905,12 +1049,14 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         clearRelogin(key);
         // 手动启动时账号的 autoStart 可能尚未落盘；force 仅对应用宝2生效，确保新预检进入。
         armKeepalive(key, 'normal', true);
+        armOfflinePatrol(key);
     }
 
     function onManualStop(accountId: string): void {
         const key = keyOf(accountId);
         bumpGeneration(key);
         clearRelogin(key);
+        clearPatrol(key);
         let record: any = null;
         try { record = credentialStore.get(key); } catch {}
         if (isAppstore2Record(record)) {
@@ -926,10 +1072,13 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         const key = keyOf(accountId);
         bumpGeneration(key);
         clearRelogin(key);
+        clearPatrol(key);
         scheduler.clear(keepaliveTaskName(key));
         keepaliveFailures.delete(key);
         preflightGovernor.resetAccount(key);
         recoveryState.delete(key);
+        lastReconnectAt.delete(key);
+        lastReason.delete(key);
         try { credentialStore.delete(key); } catch {}
     }
 
@@ -956,7 +1105,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
 
     function rescheduleAll(): number {
         const reloginEnabled = getConfig().enabled;
-        if (!reloginEnabled) cancelReloginTasks();
+        if (!reloginEnabled) {
+            cancelReloginTasks();
+            for (const id of allTrackedIds()) clearPatrol(id);
+        }
         let count = 0;
         let ids: string[] = [];
         try { ids = credentialStore.listAccountIds(); } catch { return 0; }
@@ -968,6 +1120,7 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
             try { record = credentialStore.get(id); } catch {}
             if (!reloginEnabled && !isAppstore2Record(record)) continue;
             if (armKeepalive(id, 'normal')) count += 1;
+            armOfflinePatrol(id);
         }
         return count;
     }
@@ -976,14 +1129,16 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         const key = keyOf(accountId);
         const cfg = getConfig();
         const recovery = peekRecovery(key);
-        let credentialStatus: any = { bound: false, blocked: false, credentialReady: false, expiresAt: 0, lastSuccessAt: 0 };
-        try { credentialStatus = credentialStore.describe(key); } catch {}
+        const credentialStatus = credentialStatusOf(key);
         let nextRunAt = 0;
         try {
             const snapshot = typeof scheduler.getSnapshot === 'function' ? scheduler.getSnapshot() : null;
             const task = snapshot?.tasks?.find((item: any) => item.name === reloginTaskName(key));
             nextRunAt = Number(task?.nextRunAt) || 0;
         } catch {}
+        let patrolEnabled = false;
+        try { patrolEnabled = typeof scheduler.has === 'function' && scheduler.has(patrolTaskName(key)); } catch {}
+        const lastReconnectAtValue = lastReconnectAt.get(key) || 0;
         return {
             enabled: cfg.enabled,
             ...credentialStatus,
@@ -994,6 +1149,13 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
             delayMinutes: cfg.delayMinutes,
             dailyLimit: cfg.dailyLimit,
             validUntil: cfg.validUntil,
+            reconnectOnDisconnect: cfg.reconnectOnDisconnect,
+            patrolEnabled,
+            patrolIntervalMinutes: cfg.patrolIntervalMinutes,
+            cooldownMinutes: cfg.cooldownMinutes,
+            cooldownUntil: cooldownUntilOf(key, cfg),
+            lastReason: lastReason.get(key) || '',
+            lastReconnectAt: lastReconnectAtValue,
         };
     }
 
@@ -1001,7 +1163,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         shutdownRequested = true;
         shutdownEpoch += 1;
         cancelReloginTasks();
-        for (const id of allTrackedIds()) scheduler.clear(keepaliveTaskName(id));
+        for (const id of allTrackedIds()) {
+            scheduler.clear(keepaliveTaskName(id));
+            clearPatrol(id);
+        }
         keepaliveFailures.clear();
         preflightGovernor.reset();
     }
@@ -1016,6 +1181,8 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         onManualStop,
         forgetAccount,
         rescheduleAll,
+        armPatrolGrace,
+        armOfflinePatrol,
         getStatus,
         shutdown,
     };

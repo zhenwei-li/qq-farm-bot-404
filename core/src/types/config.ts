@@ -224,6 +224,12 @@ export interface WxKickoutReloginConfig {
   dailyLimit: number;
   /** 自定义延迟的绝对有效期 ISO 时间；空串 = 一直生效。 */
   validUntil: string;
+  /** 普通断线（heartbeat_timeout / ws_close 等）是否也自动换码重连。 */
+  reconnectOnDisconnect: boolean;
+  /** 兜底巡检周期（分钟）；0 = 关闭巡检。 */
+  patrolIntervalMinutes: number;
+  /** 两次成功自动连回之间的冷却时间（分钟）；0 = 不冷却。 */
+  cooldownMinutes: number;
 }
 
 export interface LoginSettings {

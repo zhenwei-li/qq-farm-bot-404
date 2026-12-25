@@ -414,6 +414,8 @@ function createWorkerManager(options: WorkerManagerOptions) {
             const code = Number(msg.code) || 0;
             const reason = String(msg.reason || '连接已断开');
             const phase = String(msg.phase || 'unknown');
+            // 旧版 worker 不带该字段时按已登录处理，保持向后兼容。
+            const wasLoginReady = msg.wasLoginReady === undefined ? true : !!msg.wasLoginReady;
             if (worker.status?.connection) worker.status.connection.connected = false;
             if (worker.requests.size > 0) {
                 for (const [reqId, req] of worker.requests.entries()) {
@@ -442,12 +444,12 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 `账号 ${worker.name} 连接已断开，已停止运行并等待 Helper 刷新 Code 或重新扫码`,
                 accountId,
                 worker.name,
-                { source, disconnectCode: code, reason, phase, connectionId: Number(msg.connectionId) || 0, diagnostics: msg.diagnostics || null },
+                { source, disconnectCode: code, reason, phase, wasLoginReady, connectionId: Number(msg.connectionId) || 0, diagnostics: msg.diagnostics || null },
             );
             stopWorker(accountId);
-            // 仅官方「登录态被拒」路径算登录失效；普通 ws_close 携带 400 关闭码不触发自动连回。
+            // 仅官方「登录态被拒」路径算登录失效；普通断线由自动连回开关决定是否排程。
             const kind = (source === 'ws_error' && code === 400) ? 'ws_400' : 'disconnect';
-            notifyTerminalRecovery(accountId, kind, { source, code, reason, phase, diagnostics: msg.diagnostics || null });
+            notifyTerminalRecovery(accountId, kind, { source, code, reason, phase, wasLoginReady, diagnostics: msg.diagnostics || null });
         } else if (msg.type === 'api_response') {
             const { id, result, error } = msg;
             managerScheduler.clear(`api_timeout_${accountId}_${id}`);

@@ -92,8 +92,9 @@ function extendValidUntil(hours: number) {
       </p>
       <div class="flex flex-wrap items-center gap-3">
         <BaseSwitch v-model="config.enabled" label="启用" />
+        <BaseSwitch v-model="config.reconnectOnDisconnect" label="普通断线也自动重连" />
         <p class="text-xs text-gray-500 dark:text-gray-400">
-          全局开关，状态按当前账号显示，仅微信账号生效。被踢或登录态失效后按退避重新换取全新 Code，不重放旧 Code；普通网络断线仍保持原策略。
+          全局开关，状态按当前账号显示，仅微信账号生效。被踢、登录态失效或普通网络断线后按退避重新换取全新 Code，不重放旧 Code；受每日上限、冷却与手动停止保护，手动停止的账号不会被自动拉起。
         </p>
       </div>
 
@@ -113,6 +114,22 @@ function extendValidUntil(hours: number) {
           min="0"
           max="999"
           placeholder="0=不限"
+        />
+        <BaseInput
+          v-model.number="config.patrolIntervalMinutes"
+          label="兜底巡检周期 (分钟)"
+          type="number"
+          min="0"
+          max="1440"
+          placeholder="0=关闭"
+        />
+        <BaseInput
+          v-model.number="config.cooldownMinutes"
+          label="连回冷却 (分钟)"
+          type="number"
+          min="0"
+          max="240"
+          placeholder="0=不冷却"
         />
       </div>
 
@@ -137,7 +154,7 @@ function extendValidUntil(hours: number) {
       </div>
 
       <p class="text-xs text-gray-500 dark:text-gray-400">
-        延迟为 0 时使用 5 分钟 → 30 分钟 → 1 小时 → 3 小时的递增退避；每日上限默认 5 次，按 UTC 日切（北京时间 08:00 重置），填 0 表示不限次数。微信授权明确失效后必须重新扫码。
+        延迟为 0 时被踢/登录态失效使用 5 分钟 → 30 分钟 → 1 小时 → 3 小时的递增退避，普通断线与兜底巡检首次延迟更保守（10–15 分钟起 + 0–60 秒抖动）。每日上限默认 5 次，按 UTC 日切（北京时间 08:00 重置），填 0 表示不限次数；巡检仅排程、不直接换码，冷却期内跳过。微信授权明确失效后必须重新扫码。
       </p>
 
       <div class="flex justify-end">

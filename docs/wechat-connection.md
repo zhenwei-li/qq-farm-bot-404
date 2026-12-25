@@ -45,10 +45,12 @@
 
 - 微信扫码确认后，后端把可续期的 `loginBuffer` / `refreshtoken` / `accesstoken` 写入 `data/wx-credentials.json`（文件 0600）；前端和 `accounts.json` 仍只接触一次性 Code。未绑定长凭据的旧账号仍按现有 Code 正常启动（含服务重启自动恢复与手动启动），只是自动连回不可用；重新扫码一次即可启用，凭据交接会校验 `refreshtoken`，缺它不会误报“已就绪”。
 - 收到 `KickoutNotify` 或 WS 400 登录失效时先停止账号，再按 5 分钟 → 30 分钟 → 1 小时 → 3 小时递增退避排程；等待期只滚动长凭据，到点用新 `loginBuffer` 签发全新 Code、更新账号并启动 Worker，绝不重放旧 Code。自定义延迟、有效期和每日上限可在“设置 → 离线设置 → 微信被踢自动连回”配置。
-- 手动启停、删除账号、重新扫码、关闭开关都会取消排程；关闭开关还会取消已经发出请求的在途恢复，但不会停止长凭据保活，微信授权明确失效时阻断自动连回并要求重新扫码。普通 `ws_close` / `heartbeat_timeout` 仍按原策略停止，不触发自动连回，避免网络抖动导致反复顶号。
+- 普通断线（`heartbeat_timeout` / `ws_close` / `login_timeout` 等，且 `wasLoginReady !== false`）在总开关与 `reconnectOnDisconnect`（默认 true）同时开启时也会自动排程连回；首次延迟更保守（10–15 分钟 + 0–60 秒抖动），失败后沿用同一递增退避与 `relogin_<id>` 排程。所有入口统一守卫微信平台、`autoStart === true`、凭据可刷新、每日上限/连续失败熔断、冷却期（`cooldownMinutes`，默认 10 分钟）与并发锁；手动停止的账号不会被拉起。
+- 低频兜底巡检（`patrolIntervalMinutes`，默认 20 分钟，0=关闭）用于覆盖 Worker 崩溃或终态事件丢失：仅在同一守卫通过后转交 `scheduleKickoutRelogin('patrol')`，绝不直接换 Code 或启动 Worker；引擎启动后 120 秒宽限期内不触发，避免与 `startPersistedAccounts` 并发。
+- 手动启停、删除账号、重新扫码、关闭开关都会取消排程与巡检；关闭开关还会取消已经发出请求的在途恢复，但不会停止长凭据保活，微信授权明确失效时阻断自动连回并要求重新扫码。
 - 账号启停状态持久化到 `accounts.json` 的 `autoStart`。手动停止会关闭自动恢复；服务重启后按该状态自动启动。已绑定可复用凭据的微信账号在手动启动、重启和自动恢复前都会先用保存的长凭据换取全新 Code，不重放旧 Code；准备失败不会把账号误标记为自动启动。旧账号缺少该字段时默认视为未启用，与引入该字段前「重启不自动拉起账号」的行为一致；手动启动成功一次后才参与重启恢复。
-- 恢复预算与失败计数只保存在内存，进程重启会清零；重新开启不会补回被取消的排程。systemd 部署应通过 unit 的 `ExecStartPre` 在启动前构建核心 TS，避免重启后加载旧的 `core/dist`；手动部署使用 `pnpm -C core test` 等先构建的入口。
-- 恢复排程、成功、失败、熔断和凭据状态通过账号日志及 `/api/settings/wx-reconnect/status` 展示；响应和日志不包含 Code、Token 或 `loginBuffer` 原文。
+- 恢复预算、失败计数、上次连回时间与原因只保存在内存，进程重启会清零；重新开启不会补回被取消的排程。systemd 部署应通过 unit 的 `ExecStartPre` 在启动前构建核心 TS，避免重启后加载旧的 `core/dist`；手动部署使用 `pnpm -C core test` 等先构建的入口。
+- 恢复排程、成功、失败、熔断、巡检和冷却状态通过账号日志及 `/api/settings/wx-reconnect/status` 展示；响应和日志不包含 Code、Token 或 `loginBuffer` 原文。
 
 ## 2026-11-02 双端分别更新
 

@@ -1156,6 +1156,8 @@ function handleTerminalDisconnect(payload: any): void {
         source, disconnectCode: code, reason, phase, diagnostics: payload?.diagnostics || null,
     });
     saveStats();
+    // quiesceBot 会清空 session.loginReady，必须在停机前快照登录就绪状态作为回退值。
+    const wasLoginReady = payload?.wasLoginReady === undefined ? !!session.loginReady : !!payload.wasLoginReady;
     quiesceBot(`连接断开: ${source}`);
     sendToMaster({
         type: 'account_disconnected',
@@ -1163,6 +1165,7 @@ function handleTerminalDisconnect(payload: any): void {
         code,
         reason,
         phase,
+        wasLoginReady,
         connectionId: Number(payload?.connectionId) || 0,
         diagnostics: payload?.diagnostics || null,
         at: Number(payload?.at) || Date.now(),

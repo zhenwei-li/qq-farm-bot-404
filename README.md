@@ -206,7 +206,7 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 */30 * * * * bash /mnt/nvme0n1-4/Configs/qq-farm-bot-404/auto-update.sh >/dev/null 2>&1
 ```
 
-`auto-update.sh` 始终使用 `SYNC_SOURCE=upstream --deploy --if-updated`，即只读上游、永不 push，并带并发锁与日志轮转。本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，二者互斥，不要同时启用。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
+`auto-update.sh` 始终使用 `SYNC_SOURCE=upstream --deploy --if-updated`，即只读上游、永不 push，并带并发锁与日志轮转。fetch 只取目标分支、带低速超时与最多 3 次重试（可用 `FETCH_MAX_ATTEMPTS`、`FETCH_RETRY_DELAY` 覆盖），应对家宽/软路由偶发的 SSL EOF；日志实时逐行追加，可直接 `tail -f auto-update.log` 观察进度。本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，二者互斥，不要同时启用。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
 
 暂停自动更新可在仓库目录执行 `touch .no-auto-update`，恢复时删除该文件；日志追加到 `auto-update.log`。需要回滚时，按日志中的旧 HEAD 执行 `git reset --hard <旧HEAD> && bash ./compose.sh up -d --build`（会丢弃该提交后的本地代码修改，请先备份）。
 

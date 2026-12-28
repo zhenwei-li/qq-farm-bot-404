@@ -74,4 +74,5 @@ auto-update.log
 .auto-update.lock.*
 .no-auto-update
 .auto-update.output.*
+.auto-update.status.*
 auto-update.log.rotate.*

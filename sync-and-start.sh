@@ -361,12 +361,36 @@ else
 fi
 
 # ---- 2. fetch（只读远端：默认 upstream；部署模式默认 origin） --------------
-step "从 ${SYNC_REMOTE} 获取最新提交..."
-if ! git fetch "$SYNC_REMOTE"; then
+# 只取目标分支、不取标签与 PR refs，减少弱网环境下传输量；
+# 对 SSL EOF / 连接重置等瞬时网络错误做有限重试，并设置低速超时避免无限挂起。
+FETCH_MAX_ATTEMPTS="${FETCH_MAX_ATTEMPTS:-3}"
+FETCH_RETRY_DELAY="${FETCH_RETRY_DELAY:-5}"
+FETCH_LOW_SPEED_LIMIT="${FETCH_LOW_SPEED_LIMIT:-1000}"
+FETCH_LOW_SPEED_TIME="${FETCH_LOW_SPEED_TIME:-30}"
+SYNC_BRANCH="${SYNC_REF#${SYNC_REMOTE}/}"
+[[ "$SYNC_BRANCH" != "$SYNC_REF" ]] || SYNC_BRANCH="$BRANCH"
+
+step "从 ${SYNC_REMOTE} 获取最新提交（分支 ${SYNC_BRANCH}）..."
+FETCH_OK=0
+for ((FETCH_ATTEMPT=1; FETCH_ATTEMPT<=FETCH_MAX_ATTEMPTS; FETCH_ATTEMPT++)); do
+  if GIT_TERMINAL_PROMPT=0 git \
+      -c "http.lowSpeedLimit=${FETCH_LOW_SPEED_LIMIT}" \
+      -c "http.lowSpeedTime=${FETCH_LOW_SPEED_TIME}" \
+      fetch --no-tags "$SYNC_REMOTE" \
+        "+refs/heads/${SYNC_BRANCH}:refs/remotes/${SYNC_REMOTE}/${SYNC_BRANCH}"; then
+    FETCH_OK=1
+    break
+  fi
+  if ((FETCH_ATTEMPT < FETCH_MAX_ATTEMPTS)); then
+    warn "第 ${FETCH_ATTEMPT}/${FETCH_MAX_ATTEMPTS} 次 fetch 失败，${FETCH_RETRY_DELAY} 秒后重试..."
+    sleep "$FETCH_RETRY_DELAY"
+  fi
+done
+if [[ "$FETCH_OK" -ne 1 ]]; then
   if [[ "$NEEDS_UPSTREAM" -eq 1 ]]; then
-    die "git fetch $SYNC_REMOTE 失败，请检查网络或上游地址：$UPSTREAM_URL"
+    die "git fetch $SYNC_REMOTE 失败（已重试 ${FETCH_MAX_ATTEMPTS} 次），请检查网络或上游地址：$UPSTREAM_URL"
   else
-    die "git fetch $SYNC_REMOTE 失败，请检查网络或远端地址：$ORIGIN_URL"
+    die "git fetch $SYNC_REMOTE 失败（已重试 ${FETCH_MAX_ATTEMPTS} 次），请检查网络或远端地址：$ORIGIN_URL"
   fi
 fi
 ok "fetch 完成。"

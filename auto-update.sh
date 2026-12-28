@@ -7,11 +7,12 @@ LOCK_DIR="$SCRIPT_DIR/.auto-update.lock"
 INSTANCE_DIR="$SCRIPT_DIR/.auto-update.lock.$$"
 LOG_FILE="$SCRIPT_DIR/auto-update.log"
 OUTPUT_FILE="$SCRIPT_DIR/.auto-update.output.$$"
+STATUS_FILE="$SCRIPT_DIR/.auto-update.status.$$"
 LOCK_HELD=0
 STALE_LINK=""
 
 cleanup() {
-  rm -f "$OUTPUT_FILE"
+  rm -f "$OUTPUT_FILE" "$STATUS_FILE"
   if [ -n "$STALE_LINK" ]; then
     rm -f "$STALE_LINK"
   fi
@@ -121,12 +122,19 @@ old_head=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || printf 'un
 log "开始自动更新：旧 HEAD=${old_head}。"
 
 status=0
-SYNC_SOURCE=upstream bash "$SCRIPT_DIR/sync-and-start.sh" --deploy --if-updated > "$OUTPUT_FILE" 2>&1 || status=$?
-
-# 每条脚本输出都附时间戳，追加到统一日志，保留原始退出状态。
-while IFS= read -r line || [ -n "$line" ]; do
+# 实时逐行追加到统一日志（便于 tail -f auto-update.log 观察进度），
+# 同时在子 shell 末尾把真实退出码写入状态文件，避免管道吞掉失败码。
+(
+  SYNC_SOURCE=upstream bash "$SCRIPT_DIR/sync-and-start.sh" --deploy --if-updated
+  printf '%s\n' "$?" > "$STATUS_FILE"
+) 2>&1 | tee "$OUTPUT_FILE" | while IFS= read -r line || [ -n "$line" ]; do
   log "$line"
-done < "$OUTPUT_FILE"
+done
+if [ -r "$STATUS_FILE" ]; then
+  status=$(cat "$STATUS_FILE" 2>/dev/null || printf '1\n')
+else
+  status=1
+fi
 
 new_head=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || printf 'unknown')
 if [ "$status" -ne 0 ]; then

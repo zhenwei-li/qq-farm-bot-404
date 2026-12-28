@@ -18,7 +18,7 @@ const { performDailyVipGift, getVipDailyState } = require('../services/qqvip');
 const { runExclusiveAutomationTask } = require('../services/automation-lock');
 const ranchAutomation = require('../services/ranch/automation');
 const illustratedAutomation = require('../services/illustrated-automation');
-const { isRanchMarketEnabled, isRanchActionActive, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../config/ranch-automation');
+const { isRanchMarketEnabled, isRanchActionActive, isRanchMarketCurrencyEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../config/ranch-automation');
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
@@ -37,12 +37,13 @@ const {
     getBagItems,
     openFertilizerGiftPacksSilently,
     openCharitySettlementGiftPacksSilently,
+    openCompanionGiftPacksSilently,
 } = require('../services/warehouse');
 const { checkAndClaimDogSkillGifts } = require('../services/dog-skill-gifts');
 const { isGatewayHealthyForBusiness, isGatewayIdleForLowPriority, nextBusinessBackoffMs } = require('../utils/low-priority-gate');
 const { connect, cleanup, getWs, getUserState, networkEvents, getGatewayLoad } = require('../utils/network');
 const { loadProto } = require('../utils/proto');
-const { runWithRequestClass } = require('../utils/request-context');
+const { runWithRequestClass, runWithLedgerSource } = require('../utils/request-context');
 const { setLogHook, log, logWarn, toNum, getSystemDateKey, formatSystemDateTime24 } = require('../utils/utils');
 
 // Extend CONFIG with the unified friend-task interval used by this worker.
@@ -155,9 +156,10 @@ function ranchNextRunAt(): number {
 
 function wakeRanchMarketExchange({ id }: { id: 7002 | 1008 }): void {
     // 便便与松果拆成独立开关后按到账币种分别判断；同时受自家牧场总开关门控。
+    // 松果到账还要认「只买折扣松果」开关：否则只开它时到账不会唤醒。
     if (!session.loginReady) return;
     const auto = getAutomation();
-    if (!isRanchMarketEnabled(auto) || (auto[RANCH_MARKET_SWITCH_BY_CURRENCY[id]] ?? auto.ranch_market_organic) !== true) return;
+    if (!isRanchMarketEnabled(auto) || !isRanchMarketCurrencyEnabled(auto, id)) return;
     ranchAutomation.requestMarketCheck();
     scheduleUnifiedNextTick();
 }
@@ -386,6 +388,7 @@ async function runFarmTick(auto: any): Promise<void> {
             if (auto.task) await checkAndClaimTasks();
             if (auto.email !== false) await openCharitySettlementGiftPacksSilently();
             if (auto.fertilizer_gift) await openFertilizerGiftPacksSilently();
+            if (auto.open_companion_gift) await openCompanionGiftPacksSilently();
         });
     } catch {
         // ignore
@@ -556,7 +559,7 @@ function runMysteryShopTick(): Promise<void> {
         checkMysteryShopTick,
     } = require('../services/mystery-shop-auto');
     if (!isMysteryShopWatchEnabled(getAutomation())) return Promise.resolve();
-    return checkMysteryShopTick().then((result: any) => {
+    return runWithLedgerSource('神秘商人自动', () => checkMysteryShopTick()).then((result: any) => {
         if (result?.push?.title && result?.push?.content) {
             sendToMaster({ type: 'push_notify', title: result.push.title, content: result.push.content });
         }
@@ -588,7 +591,7 @@ function runRareShopTick(): Promise<void> {
     if (!session.loginReady) return Promise.resolve();
     const { checkRareShopTick } = require('../services/rare-shop-auto');
     if (!isRareShopAutomationEnabled(getAutomation())) return Promise.resolve();
-    return checkRareShopTick().then((result: any) => {
+    return runWithLedgerSource('稀有商店自动', () => checkRareShopTick()).then((result: any) => {
         if (result?.push?.title && result?.push?.content) {
             sendToMaster({ type: 'push_notify', title: result.push.title, content: result.push.content });
         }
@@ -727,12 +730,12 @@ async function runQingMeiTick(): Promise<void> {
         });
     }
     try {
-        await qingMeiAutomation.runQingMeiAutomation({
+        await runWithLedgerSource('琼酿换万金自动', () => qingMeiAutomation.runQingMeiAutomation({
             claimSeed: automation.qingmei_auto_claim_seed === true,
             brewSell: automation.qingmei_auto_brew_sell === true,
             buyCoupon: automation.qingmei_auto_buy_coupon === true,
             buyDiamond: automation.qingmei_auto_buy_diamond === true,
-        });
+        }));
     } catch (e: any) {
         log('活动', `琼酿换万金自动任务失败: ${e.message}`, {
             module: 'activity',
@@ -1343,9 +1346,11 @@ function syncStatus(force: boolean = false): void {
     fullStats.automation = auto;
     fullStats.preferredSeed = getPreferredSeed();
     fullStats.levelProgress = expProgress;
-    fullStats.levelForecast = require('../services/level-forecast').getLevelForecast(
+    const levelForecastService = require('../services/level-forecast');
+    fullStats.levelForecast = levelForecastService.getLevelForecast(
         userState, expProgress, fullStats, fullStats.automation, farmQuiet,
     );
+    fullStats.farmRate = levelForecastService.getTheoreticalFarmRate(userState);
     fullStats.configRevision = appliedConfigRevision;
     const hash = JSON.stringify(fullStats);
     const now = Date.now();

@@ -26,6 +26,7 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getDiamondBalance',
     'getDogSkillGiftStatus',
     'getPetInfo',
+    'getPetPurchaseOffers',
     'getPetProtectLogs',
     'getDailyGiftOverview',
     'getRanchState',
@@ -41,6 +42,7 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getCurrentWeatherActivity',
     'getCurrentQingMeiActivity',
     'getCurrentYishuHuanfuActivity',
+    'getWinterWishActivity',
     'getPetDiary',
     'getPetDiaryRecords',
     'getPetDiaryFriend',
@@ -268,6 +270,12 @@ export class WorkerApiDispatcher {
                     break;
                 case 'getPetInfo':
                     result = await require('../services/pets').getPetInfo();
+                    break;
+                case 'getPetPurchaseOffers':
+                    result = await require('../services/pets').getPetPurchaseOffers();
+                    break;
+                case 'purchasePet':
+                    result = await require('../services/pets').purchasePet(args[0], args[1], args[2]);
                     break;
                 case 'activateDog':
                     result = await require('../services/pets').activateDog(args[0]);
@@ -559,6 +567,15 @@ export class WorkerApiDispatcher {
                     break;
                 case 'getCurrentYishuHuanfuActivity':
                     result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
+                    break;
+                case 'getWinterWishActivity':
+                    result = await require('../services/activity-center').getWinterWishActivity();
+                    break;
+                case 'drawWinterWish':
+                    result = await require('../services/activity-center').drawWinterWish(args[0]);
+                    break;
+                case 'exchangeWinterWishGoods':
+                    result = await require('../services/activity-center').exchangeWinterWishGoods(args[0], args[1]);
                     break;
                 case 'queryYishuHuanfuCatalog':
                     result = await require('../services/activity-center').queryYishuHuanfuCatalog();

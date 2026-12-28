@@ -18,11 +18,12 @@ const {
 // 漂移基准，不是官方对拍结果：同一合成输入下确定性输出，换 TSDK 版本时尾部整段会变。
 // 仅证明本仓库内置包与常量自洽且输出稳定；“与官方包逐字节一致”仍需按
 // core/docs/tsdk-update-runbook.md 用官方 miniapp 源码重新审计。
-// 2026-12-13 晚重算：TSDK 换到 QQ v3.9.0.1797075610（客户端 1.18.1.20_20261210）后，
+// 2026-12-28 重算：QQ 端 TSDK 换到 v3.9.0.1798376485（161051 B，取自 QQEX 农场小程序解包目录
+// 1112386029_3_4063580f3fbf8e3af3e7fd0baea8c236，对应客户端 1.19.0.2_20261228）后，
 // version 字符串会进入 wasm 输出，凭据向量随之变化。连续两次运行结果一致，
 // 与时间无关，可稳定固化。
 const EXPECTED_QQ_CREDENTIAL_BYTES = Buffer.from(
-    "344e0d774812caf143fabc83bfe2fef9f863b450d5ee978e5c7b50dfa10f02df7b677d833d474325dc2d8c3794ef6a3cfd4565e1f27f54dc1a962ac14e8504602cdcadd70678021ec42bb6eaa9e07526f2cdf0663cd1fafa7cad0515268a67637ae0a051d3b8",
+    "344e0d774812caf143fabc83bfe2fef9f863b450d5ee978e5c7b50dfa10f02df7b677d833d074125b00dae6f559fd5d6ac7771bf0dcd06645ccbd74244df526aec135e86c8cd53ee6f7bafa21a17b5d0f22a3f9f1e2b32463215e0111b19568c33968ae3d3b8",
     "hex",
 );
 
@@ -56,7 +57,7 @@ test('bundled TSDK matches the pinned build constants', () => {
     const wasmPath = path.join(__dirname, '..', 'src', 'utils', 'tsdk.wasm');
     const hash = crypto.createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
 
-    assert.equal(TSDK_VERSION, 'v3.9.0.1797539261');
+    assert.equal(TSDK_VERSION, 'v3.9.0.1798376485');
     assert.equal(hash, TSDK_SHA256);
 });
 
@@ -97,7 +98,7 @@ test('QQ host inputs reproduce the complete pinned credential byte vector', asyn
 
 test('WeChat loads its pinned WASM and reports unsupported host calls without user data', async () => {
     const build = TSDK_BUILDS.wx;
-    assert.equal(build.version, 'v3.9.0.1797585237');
+    assert.equal(build.version, 'v3.9.0.1798375661');
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../src/utils', build.file))).digest('hex'), build.sha256);
     const originalGet = https.get;
     const originalRequest = https.request;

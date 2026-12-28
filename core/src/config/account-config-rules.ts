@@ -3,10 +3,17 @@ const { parseHourOfDay } = require('../utils/hour-of-day');
 const { RANCH_AUTOMATION_DEFAULTS, normalizeRanchSetting, migrateRanchMarketAutomation, migrateRanchMasterAutomation } = require('./ranch-automation');
 const { normalizeTravelSwitches } = require('./travel-activity-window');
 const { normalizeQingMeiSwitches } = require('./qingmei-activity-window');
+const {
+    MYSTERY_SHOP_BUY_TYPES,
+    MYSTERY_SHOP_SEED_TIERS,
+    normalizeMysteryShopBuyTypes,
+    normalizeMysteryShopSeedTiers,
+    normalizeMysteryShopSeedIds,
+} = require('./mystery-shop-policy');
 
 
-const ALLOWED_PLANTING_STRATEGIES: PlantingStrategy[] = ['preferred', 'level', 'max_exp', 'max_fert_exp', 'max_profit', 'max_fert_profit', 'bag_priority', 'task_priority'];
-const ALLOWED_BAG_SEED_FALLBACK_STRATEGIES: BagSeedFallbackStrategy[] = ALLOWED_PLANTING_STRATEGIES.filter((s): s is BagSeedFallbackStrategy => s !== 'bag_priority' && s !== 'task_priority');
+const ALLOWED_PLANTING_STRATEGIES: PlantingStrategy[] = ['preferred', 'level', 'max_exp', 'max_fert_exp', 'max_profit', 'max_fert_profit', 'bag_priority', 'bag_smart', 'task_priority'];
+const ALLOWED_BAG_SEED_FALLBACK_STRATEGIES: BagSeedFallbackStrategy[] = ALLOWED_PLANTING_STRATEGIES.filter((s): s is BagSeedFallbackStrategy => s !== 'bag_priority' && s !== 'bag_smart' && s !== 'task_priority');
 const DEFAULT_FERTILIZER_LAND_TYPES: FertilizerLandType[] = ['purple-gold', 'gold', 'black', 'red', 'normal'];
 // 合法施肥策略：normal_ripen / organic_ripen 是「只临熟催熟」模式，播种与多季补肥阶段不动化肥。
 const FERTILIZER_MODES = new Set<FertilizerMode>(['both', 'normal', 'organic', 'smart', 'none', 'normal_ripen', 'organic_ripen']);
@@ -31,21 +38,27 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         friend_help: true,
         friend_bad: true,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_close_help_harvest: true,
+        friend_close_help_plant: true,
         task: true,
         fertilizer_gift: false,
+        // 每日自动打开同气连枝礼包（101351）：当天开过就不再翻背包，跨日再开。
+        open_companion_gift: true,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
         mystery_shop_auto_buy: false,
+        mystery_shop_buy_types: [...MYSTERY_SHOP_BUY_TYPES],
+        mystery_shop_seed_tiers: [...MYSTERY_SHOP_SEED_TIERS],
+        mystery_shop_seed_ids: [],
         mystery_shop_allow_gold: true,
         mystery_shop_allow_coupon: false,
         mystery_shop_allow_gold_bean: false,
-        mystery_shop_allow_diamond: false,
         mystery_shop_arrival_notify: false,
         mystery_shop_purchase_notify: false,
-        // 稀有商店：每天自动看一次广告换架，默认只花金币，钻石位需要单独开启。
+        // 稀有商店：每天自动看一次广告换架，只花金币。
         rare_shop_auto_refresh: false,
         rare_shop_allow_gold: true,
-        rare_shop_allow_diamond: false,
+        rare_shop_only_locked_mutant_illustrated: false,
         rare_shop_purchase_notify: false,
         // 好友互动自动化：主开关默认关；开开关也只对用户勾选的好友放道具，不遍历全部好友。
         close_friend_auto_enabled: false,
@@ -338,6 +351,22 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = normalizeFertilizerLandTypes(srcAutomation[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
+        if (key === 'mystery_shop_buy_types') {
+            automation[key] = srcAutomation[key] === undefined
+                ? [...DEFAULT_ACCOUNT_CONFIG.automation.mystery_shop_buy_types]
+                : normalizeMysteryShopBuyTypes(srcAutomation[key]);
+            continue;
+        }
+        if (key === 'mystery_shop_seed_tiers') {
+            automation[key] = srcAutomation[key] === undefined
+                ? [...DEFAULT_ACCOUNT_CONFIG.automation.mystery_shop_seed_tiers]
+                : normalizeMysteryShopSeedTiers(srcAutomation[key]);
+            continue;
+        }
+        if (key === 'mystery_shop_seed_ids') {
+            automation[key] = normalizeMysteryShopSeedIds(srcAutomation[key]);
+            continue;
+        }
         // 幼崽优先顺序是数组，浅拷贝会让各账号共享同一个引用。
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority'
             || key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
@@ -455,6 +484,12 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
                 (cfg.automation as any)[k] = normalizeCloseFriendAutoIntervalMinutes(v);
             } else if (k === 'close_friend_auto_gids') {
                 (cfg.automation as any)[k] = normalizeKnownFriendGids(v, []);
+            } else if (k === 'mystery_shop_buy_types') {
+                cfg.automation.mystery_shop_buy_types = normalizeMysteryShopBuyTypes(v);
+            } else if (k === 'mystery_shop_seed_tiers') {
+                cfg.automation.mystery_shop_seed_tiers = normalizeMysteryShopSeedTiers(v);
+            } else if (k === 'mystery_shop_seed_ids') {
+                cfg.automation.mystery_shop_seed_ids = normalizeMysteryShopSeedIds(v);
             } else if (k === 'pet_auto_feed_target_days') {
                 // 目标天数同样是数值，落布尔兜底会写成 true。
                 const parsed = Math.floor(Number(v));

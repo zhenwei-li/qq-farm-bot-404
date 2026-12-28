@@ -235,6 +235,12 @@ function createDataProvider(options: DataProviderOptions) {
         getPetInfo: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getPetInfo')
         ),
+        getPetPurchaseOffers: (accountRef: string) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getPetPurchaseOffers')
+        ),
+        purchasePet: (accountRef: string, dogId: unknown, goodsId: unknown, expectedPrice: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'purchasePet', dogId, goodsId, expectedPrice)
+        ),
         activateDog: (accountRef: string, dogId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'activateDog', dogId)
         ),
@@ -283,6 +289,9 @@ function createDataProvider(options: DataProviderOptions) {
             callWorkerApi(resolveAccountRefId(accountRef), 'answerSolarTerm', termId, optionIndex, expectedQuestion)
         ),
         getCurrentQingMeiActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentQingMeiActivity'),
+        getWinterWishActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getWinterWishActivity'),
+        drawWinterWish: (accountRef: string, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'drawWinterWish', count),
+        exchangeWinterWishGoods: (accountRef: string, goodsId: unknown, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWinterWishGoods', goodsId, count),
         claimQingMeiDailySeed: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQingMeiDailySeed'),
         purchaseQingMeiMallOffer: (accountRef: string, kind: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'purchaseQingMeiMallOffer', kind),
         startQingMeiBrew: (accountRef: string, ingredients: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'startQingMeiBrew', ingredients),

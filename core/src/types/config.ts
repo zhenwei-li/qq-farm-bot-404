@@ -1,4 +1,5 @@
 import type { RanchAutomationConfig } from '../config/ranch-automation';
+import type { MysteryShopBuyType, MysteryShopSeedTier } from '../config/mystery-shop-policy';
 export {};
 export type PlantingStrategy =
   | 'preferred'
@@ -8,11 +9,12 @@ export type PlantingStrategy =
   | 'max_profit'
   | 'max_fert_profit'
   | 'bag_priority'
+  | 'bag_smart'
   | 'task_priority';
 
-// 任务作物优先只决定"先种任务需要的种子"，后续补种仍走第二优先策略，
-// 因此它本身不能作为背包优先的回退项。
-export type BagSeedFallbackStrategy = Exclude<PlantingStrategy, 'bag_priority' | 'task_priority'>;
+// 任务作物优先只决定"先种任务需要的种子"，后续补种仍走第二优先策略；
+// bag_smart 自带“背包与商店比较、剩余回退 max_exp”逻辑，同样不能作为第二优先回退项。
+export type BagSeedFallbackStrategy = Exclude<PlantingStrategy, 'bag_priority' | 'bag_smart' | 'task_priority'>;
 
 export type FertilizerMode = 'both' | 'normal' | 'organic' | 'smart' | 'none' | 'normal_ripen' | 'organic_ripen';
 
@@ -31,20 +33,28 @@ export interface AutomationConfig extends RanchAutomationConfig {
   friend_help: boolean;
   friend_bad: boolean;
   friend_help_protect_dog_ignore_exp_limit: boolean;
+  /** 密友关系等级 >= 4 且对方未关闭权限时，巡查好友顺带帮收成熟作物 */
+  friend_close_help_harvest: boolean;
+  /** 密友关系等级 >= 4 且对方未关闭权限时，巡查好友用自己背包种子帮种空地 */
+  friend_close_help_plant: boolean;
   task: boolean;
   fertilizer_gift: boolean;
+  /** 每日自动打开同气连枝礼包（101351，农场侧）。 */
+  open_companion_gift: boolean;
   fertilizer_buy_organic: boolean;
   fertilizer_buy_normal: boolean;
   mystery_shop_auto_buy: boolean;
+  mystery_shop_buy_types: MysteryShopBuyType[];
+  mystery_shop_seed_tiers: MysteryShopSeedTier[];
+  mystery_shop_seed_ids: number[];
   mystery_shop_allow_gold: boolean;
   mystery_shop_allow_coupon: boolean;
   mystery_shop_allow_gold_bean: boolean;
-  mystery_shop_allow_diamond: boolean;
   mystery_shop_arrival_notify: boolean;
   mystery_shop_purchase_notify: boolean;
   rare_shop_auto_refresh: boolean;
   rare_shop_allow_gold: boolean;
-  rare_shop_allow_diamond: boolean;
+  rare_shop_only_locked_mutant_illustrated: boolean;
   rare_shop_purchase_notify: boolean;
   /**
    * 好友互动自动化（密友玩法）：对选定好友放农场级互动道具、领取密友互动与等级的奖励。
@@ -210,6 +220,13 @@ export interface OfflineReminder {
   title: string;
   msg: string;
   offlineDeleteSec: number;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+  senderName: string;
+  recipientEmail: string;
+  emailContent: string;
 }
 
 export interface UIConfig {

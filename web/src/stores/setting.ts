@@ -83,12 +83,15 @@ export interface AutomationConfig {
   /** 琼酿换万金：自动用钻石买特惠商城永久限购黑布林礼包 */
   qingmei_auto_buy_diamond?: boolean
   mystery_shop_auto_buy?: boolean
+  mystery_shop_buy_types?: ('seed' | 'fertilizer' | 'golden_bug')[]
+  mystery_shop_seed_tiers?: number[]
+  mystery_shop_seed_ids?: number[]
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
   mystery_shop_allow_gold_bean?: boolean
   rare_shop_auto_refresh?: boolean
   rare_shop_allow_gold?: boolean
-  rare_shop_allow_diamond?: boolean
+  rare_shop_only_locked_mutant_illustrated?: boolean
   rare_shop_purchase_notify?: boolean
   // 好友互动自动化：主开关 + 子开关 + 选定好友的 GID 列表（普通好友即可）。
   close_friend_auto_enabled?: boolean
@@ -106,12 +109,15 @@ export interface AutomationConfig {
   // 集市兑换按货币拆成独立开关；旧 ranch_market_organic 只用于兼容旧配置。
   ranch_market_organic_poop?: boolean
   ranch_market_organic_pinecone?: boolean
+  /** 只买正在打折的松果换化肥（折后价低于原价且在折扣期内）；不打折不买。 */
+  ranch_market_discount_pinecone?: boolean
   // 动物腾栏后顺带补领普通与巨大图鉴奖励。
   ranch_illustrated?: boolean
   // 培育所自动培育、闪耀动物自动放置与自动领取掉落礼包。
   ranch_lab_auto?: boolean
   ranch_decor_place?: boolean
   ranch_decor_gift?: boolean
+  ranch_open_shiny_gift?: boolean
   // 罐头的使用时机，四种取值见 utils/ranch.ts 的 RANCH_FEED_STAGES。
   ranch_feed_normal_stage?: RanchFeedStage
   ranch_feed_organic_stage?: RanchFeedStage
@@ -125,6 +131,9 @@ export interface AutomationConfig {
   friend_bad?: boolean
   friend_golden_bug?: boolean
   friend_help_exp_limit?: boolean
+  friend_close_help_harvest?: boolean
+  friend_close_help_plant?: boolean
+  open_companion_gift?: boolean
   golden_bug_clear?: boolean
   skip_own_weed_bug?: boolean
   skip_auto_social_cleanup?: boolean

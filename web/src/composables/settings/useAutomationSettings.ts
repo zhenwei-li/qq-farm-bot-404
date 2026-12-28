@@ -3,6 +3,13 @@ import { storeToRefs } from 'pinia'
 import { ref } from 'vue'
 import api from '@/api'
 import { useSettingStore } from '@/stores/setting'
+import {
+  DEFAULT_MYSTERY_SHOP_BUY_TYPES,
+  DEFAULT_MYSTERY_SHOP_SEED_TIERS,
+  normalizeMysteryShopBuyTypes,
+  normalizeMysteryShopSeedIds,
+  normalizeMysteryShopSeedTiers,
+} from '@/utils/mystery-shop'
 import { migrateRanchMasterFields, RANCH_AUTOMATION_DEFAULTS } from '@/utils/ranch'
 
 type AlertType = 'primary' | 'danger'
@@ -28,6 +35,8 @@ const defaultAutomation = {
   friend_bad: false,
   friend_golden_bug: false,
   friend_help_exp_limit: false,
+  friend_close_help_harvest: true,
+  friend_close_help_plant: true,
   star_passport_claim: false,
   star_solar_claim: false,
   star_record_claim: false,
@@ -76,16 +85,20 @@ const defaultAutomation = {
   pet_diary_battle: false,
   golden_bug_clear: true,
   fertilizer_gift: false,
+  open_companion_gift: true,
   fertilizer_buy_organic: false,
   fertilizer_buy_normal: false,
   mall_coupon_gift_buy: false,
   mystery_shop_auto_buy: false,
+  mystery_shop_buy_types: [...DEFAULT_MYSTERY_SHOP_BUY_TYPES],
+  mystery_shop_seed_tiers: [...DEFAULT_MYSTERY_SHOP_SEED_TIERS],
+  mystery_shop_seed_ids: [] as number[],
   mystery_shop_allow_gold: true,
   mystery_shop_allow_coupon: false,
   mystery_shop_allow_gold_bean: false,
   rare_shop_auto_refresh: false,
   rare_shop_allow_gold: true,
-  rare_shop_allow_diamond: false,
+  rare_shop_only_locked_mutant_illustrated: false,
   rare_shop_purchase_notify: false,
   // 好友互动自动化默认关闭；开启后也只对勾选的好友放道具。
   close_friend_auto_enabled: false,
@@ -207,6 +220,9 @@ export function useAutomationSettings({
 
       localAutomationSettings.value.automation.fertilizer_land_types = normalizeFertilizerLandTypes(localAutomationSettings.value.automation.fertilizer_land_types)
       localAutomationSettings.value.automation.qixi_friend_priority = normalizeQixiFriendPriority(localAutomationSettings.value.automation.qixi_friend_priority)
+      localAutomationSettings.value.automation.mystery_shop_buy_types = normalizeMysteryShopBuyTypes(localAutomationSettings.value.automation.mystery_shop_buy_types)
+      localAutomationSettings.value.automation.mystery_shop_seed_tiers = normalizeMysteryShopSeedTiers(localAutomationSettings.value.automation.mystery_shop_seed_tiers)
+      localAutomationSettings.value.automation.mystery_shop_seed_ids = normalizeMysteryShopSeedIds(localAutomationSettings.value.automation.mystery_shop_seed_ids)
       if (localAutomationSettings.value.automation.fertilizer_smart_seconds === undefined) {
         localAutomationSettings.value.automation.fertilizer_smart_seconds = 300
       }

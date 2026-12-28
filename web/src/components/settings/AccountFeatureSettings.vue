@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import api from '@/api'
+import MysteryShopAutomationFields from '@/components/settings/MysteryShopAutomationFields.vue'
 import RanchCubPriority from '@/components/settings/RanchCubPriority.vue'
 import StrategySettingsTab from '@/components/settings/StrategySettingsTab.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
@@ -12,9 +13,10 @@ import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { CHARITY_FLOWER_ACTIVITY_WINDOW, CHUANSHU_ACTIVITY_WINDOW, isWithinActivityWindowMs, MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_BUSINESS_WINDOW, PET_DIARY_ACTIVITY_WINDOW, QINGMEI_ACTIVITY_WINDOW, RAIN_POEM_ACTIVITY_WINDOW, SHARE_REWARD_ACTIVITY_WINDOW, WISH_SIGN_ACTIVITY_WINDOW } from '@/constants/activity-windows'
 import { useRanchStore } from '@/stores/ranch'
 import { useFriendStore } from '@/stores/friend'
+import { mysteryShopSelectionSummary } from '@/utils/mystery-shop'
 import { isRanchActionActive, isRanchFeedStage, isRanchGroupOn, RANCH_AUTOMATION_DEFAULTS, RANCH_AUTOMATION_GROUPS, RANCH_AUTOMATION_LIMITS, RANCH_AUTOMATION_SWITCHES, RANCH_BAG_FALLBACK_OPTIONS, RANCH_FEED_STAGE_HINTS, RANCH_FEED_STAGE_OPTIONS, RANCH_GIANT_BOOK_FALLBACK_OPTIONS, RANCH_STRATEGY_OPTIONS, ranchUsesPreferredAnimal, setRanchGroupEnabled } from '@/utils/ranch'
 
-type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'activity' | 'ranch'
+type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'rare_shop' | 'activity' | 'ranch'
 
 const props = defineProps<{
   currentAccountName: string | null
@@ -120,7 +122,8 @@ const moduleInfo: Record<ModuleKey, { title: string, description: string, icon: 
   fertilizer: { title: '土地与施肥', description: '土地升级、施肥和化肥补充', icon: 'i-carbon-soil-moisture', image: '/game-config/module_icons/fertilizer.png', tone: 'amber' },
   friends: { title: '好友', description: '帮助、捣乱和好友申请', icon: 'i-carbon-user-multiple', image: '/game-config/module_icons/friends-friendship.png', tone: 'sky' },
   steal: { title: '偷菜', description: '偷菜对象、成熟后延迟与好友间隔', icon: 'i-carbon-crop-health', image: '/game-config/module_icons/steal.png', tone: 'lime' },
-  merchant: { title: '神秘商人', description: '商品购买和货币范围', icon: 'i-carbon-store', image: '/game-config/module_icons/merchant.png', tone: 'orange' },
+  merchant: { title: '神秘商人', description: '商品类型、种子要求和货币范围', icon: 'i-carbon-store', image: '/game-config/module_icons/merchant.png', tone: 'orange' },
+  rare_shop: { title: '稀有商店', description: '自动购买稀有种子并看广告换架', icon: 'i-carbon-flash', image: '', tone: 'amber' },
   activity: { title: '日常与活动', description: '日常任务、活动奖励和活动道具', icon: 'i-carbon-events', image: '/game-config/module_icons/activity-task.png', tone: 'violet' },
   ranch: { title: '牧场', description: '栏舍养殖、牧草罐头、好友牧场与每日奖励', icon: 'i-carbon-wheat', image: '/game-config/module_icons/ranch.png', tone: 'lime' },
 }
@@ -218,15 +221,24 @@ function summaryTags(key: ModuleKey) {
     ]
   }
   if (key === 'merchant') {
-    const currencies = [
-      automation.value.automation.mystery_shop_allow_gold && '金币',
-      automation.value.automation.mystery_shop_allow_coupon && '点券',
-      automation.value.automation.mystery_shop_allow_gold_bean && '金豆豆',
-    ].filter(Boolean)
+    const selection = mysteryShopSelectionSummary(automation.value.automation)
     return [
       automation.value.automation.mystery_shop_auto_buy ? '自动购买' : '未开启购买',
+      selection.buyTypes.length ? `类型：${selection.buyTypes.join('、')}` : '未选类型',
+      selection.buyTypes.includes('种子') && (selection.seedRequirements.join('、') || '未选种子要求'),
+      selection.currencies.length ? `货币：${selection.currencies.join('、')}` : '未选货币',
+    ].filter(Boolean)
+  }
+  if (key === 'rare_shop') {
+    const currencies = [
+      automation.value.automation.rare_shop_allow_gold !== false && '金币',
+    ].filter(Boolean)
+    return [
+      automation.value.automation.rare_shop_auto_refresh === true ? '自动刷新并购买' : '未开启自动购买',
+      automation.value.automation.rare_shop_only_locked_mutant_illustrated === true && '仅未解锁超变图鉴',
       currencies.join('、') || '未选货币',
-    ]
+      automation.value.automation.rare_shop_auto_refresh === true && automation.value.automation.rare_shop_purchase_notify === true && '消息推送',
+    ].filter(Boolean)
   }
   if (key === 'ranch') {
     const paused = automation.value.automation.ranch_enabled !== true
@@ -267,6 +279,8 @@ function moduleEnabled(key: ModuleKey) {
     return automation.value.automation.friend && automation.value.automation.friend_steal
   if (key === 'merchant')
     return automation.value.automation.mystery_shop_auto_buy
+  if (key === 'rare_shop')
+    return automation.value.automation.rare_shop_auto_refresh === true
   if (key === 'ranch')
     return automation.value.automation.ranch_enabled === true
   return activityEnabledCount.value > 0 || automation.value.automation.pet_auto_feed || automation.value.automation.task
@@ -289,6 +303,9 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
   }
   else if (key === 'merchant') {
     automation.value.automation.mystery_shop_auto_buy = enabled
+  }
+  else if (key === 'rare_shop') {
+    automation.value.automation.rare_shop_auto_refresh = enabled
   }
   else if (key === 'ranch') {
     // 牧场总开关只负责暂停/恢复：不修改任何分组或子项开关，关闭后配置原样保留。
@@ -652,6 +669,7 @@ watch(() => props.currentAccountId, loadQixiFriends)
                 <div class="grid gap-3 sm:grid-cols-2">
                   <BaseSwitch v-model="automation.automation.land_upgrade" label="升级土地" />
                   <BaseSwitch v-model="automation.automation.fertilizer_gift" label="填充化肥" />
+                  <BaseSwitch v-model="automation.automation.open_companion_gift" label="自动打开同气连枝礼包" />
                   <BaseSwitch v-model="automation.automation.fertilizer_buy_organic" label="购买有机肥" />
                   <BaseSwitch v-model="automation.automation.fertilizer_buy_normal" label="购买无机肥" />
                 </div>
@@ -722,6 +740,8 @@ watch(() => props.currentAccountId, loadQixiFriends)
                   <BaseSwitch v-model="automation.automation.friend_bad" label="好友捣乱" />
                   <BaseSwitch v-model="automation.automation.friend_golden_bug" label="放黄金虫" />
                   <BaseSwitch v-model="automation.automation.friend_help_exp_limit" label="经验满只帮护主犬" />
+                  <BaseSwitch v-model="automation.automation.friend_close_help_harvest" label="密友4级自动帮收" />
+                  <BaseSwitch v-model="automation.automation.friend_close_help_plant" label="密友4级自动帮种（用背包种子）" />
                 </div>
               </section>
 
@@ -851,17 +871,51 @@ watch(() => props.currentAccountId, loadQixiFriends)
             </div>
 
             <div v-else-if="activeModule === 'merchant'" class="space-y-4">
+              <MysteryShopAutomationFields v-model="automation.automation" />
+            </div>
+
+            <div v-else-if="activeModule === 'rare_shop'" class="space-y-4">
+              <section class="border border-gray-100 rounded-lg bg-gray-50/70 p-4 space-y-3 dark:border-gray-700 dark:bg-gray-900/25">
+                <div>
+                  <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
+                    自动流程
+                  </div>
+                  <p class="mb-3 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                    到点后会先购买当前货架的可用稀有种子，再看广告刷新，并购买新货架；每个货架轮次只刷新一次，广告次数用完、暂不可用或无法完成广告观看后本轮次不再重试。
+                  </p>
+                  <BaseSwitch v-model="automation.automation.rare_shop_auto_refresh" label="自动刷新稀有商店并购买" />
+                </div>
+              </section>
+
+              <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
+                <BaseSwitch
+                  v-model="automation.automation.rare_shop_only_locked_mutant_illustrated"
+                  label="只购买未解锁超变图鉴的作物"
+                />
+                <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                  开启后只购买至少还有一项超变图鉴未解锁的作物；全部解锁或无法确认时不买。读取图鉴状态失败时本轮跳过，不购买也不刷新。
+                </p>
+              </section>
+
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <div>
                   <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
                     允许使用的货币
                   </div>
-                  <div class="grid gap-3 sm:grid-cols-3">
-                    <BaseSwitch v-model="automation.automation.mystery_shop_allow_gold" label="金币" />
-                    <BaseSwitch v-model="automation.automation.mystery_shop_allow_coupon" label="点券" />
-                    <BaseSwitch v-model="automation.automation.mystery_shop_allow_gold_bean" label="金豆豆" />
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.rare_shop_allow_gold" label="金币" />
                   </div>
+                  <p class="mt-3 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                    自动购买只使用金币，且只买余额足够的货架；关闭总开关后不会自动购买或刷新。
+                  </p>
                 </div>
+              </section>
+
+              <section class="border border-gray-100 rounded-lg p-4 dark:border-gray-700">
+                <BaseSwitch v-model="automation.automation.rare_shop_purchase_notify" label="消息推送" />
+                <p class="mt-2 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                  购买完成后是否推送通知。
+                </p>
               </section>
             </div>
 
@@ -993,6 +1047,7 @@ watch(() => props.currentAccountId, loadQixiFriends)
                 </p>
                 <p v-if="group.key === 'friend'" class="text-xs text-amber-600 dark:text-amber-400">
                   好友动作会真实进入好友牧场并在对方牧场内操作，抚摸与放蚊子受每日次数限制；后台每轮巡查最多拜访三位好友。
+                  每日抚摸按好友牧场等级从高到低依次进行，前一位没有可抚摸的动物或次数用完后自动顺延到下一位，次日零点（北京时间）重新从最高等级的好友开始。
                 </p>
               </section>
 

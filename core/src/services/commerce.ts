@@ -2,9 +2,11 @@ export {};
 
 const { getItemById, getItemImageById, getShopGoodsById } = require('../config/gameConfig');
 const { getServerTimeSec, toNum } = require('../utils/utils');
+const { getLedgerSource } = require('../utils/request-context');
 const mallService = require('./mall');
 const mysteryShopService = require('./mystery-shop');
 const rareShopService = require('./rare-shop');
+const { classifyMysteryReward, evaluateMysteryOffer } = require('../config/mystery-shop-policy');
 
 let purchaseTail: Promise<void> = Promise.resolve();
 
@@ -380,11 +382,23 @@ async function purchaseRareShop(indexInput: unknown, countInput: unknown, expect
         if (!Number.isSafeInteger(amount)) throw businessError('INVALID_RARE_SHOP_COUNT', '购买数量无效');
         if (slot.price.balance < amount) throw businessError('INSUFFICIENT_BALANCE', `${slot.price.name}余额不足`);
 
+        // 流水显式归因：来源前缀由自动化入口设置，手工入口用「稀有商店」；汇总按动作 + 商品分行。
+        const source = getLedgerSource();
+        const prefix = source || '稀有商店';
+        const mode = source ? 'auto' : 'manual';
+        const rewardName = slot.reward.name || `物品 #${slot.reward.id}`;
+        const priceName = slot.price.name || `物品 #${slot.price.id}`;
+        const ledgerAttribution = {
+            key: `rare_shop.${mode}.buy:${slot.reward.id}`,
+            label: `${prefix} 已购买「${rewardName}」×${count}（${priceName} ${amount}）`,
+            summary: `${prefix} 购买「${rewardName}」`,
+            method: 'ShopService.RefreshShopBuy',
+        };
         const reply = await rareShopService.buySlot(index, count, expected || {
             itemId: slot.reward.id,
             priceId: slot.price.id,
             price: slot.price.count,
-        });
+        }, ledgerAttribution);
         let catalog = null;
         try { catalog = await getRareShop(); } catch {}
         return {
@@ -428,6 +442,8 @@ async function readMysteryShop(): Promise<any> {
     const unitPrice = Math.max(0, toNum(npc.price));
     const unitOriginalPrice = Math.max(0, toNum(npc.original_price));
     const balances = await currencyBalances([currencyId]);
+    const reward = itemDto({ id: npc.reward_item_id, count: rewardCount }, '神秘商品');
+    const classification = classifyMysteryReward(reward);
     return {
         active: true,
         serverTime: getServerTimeSec() * 1000,
@@ -435,7 +451,12 @@ async function readMysteryShop(): Promise<any> {
         expireTime: Math.max(0, toNum(reply.expire_time)) * 1000,
         npc: {
             id: Math.max(0, toNum(npc.npc_id)),
-            reward: itemDto({ id: npc.reward_item_id, count: rewardCount }, '神秘商品'),
+            reward: {
+                ...reward,
+                category: classification.category,
+                seedTier: classification.seedTier,
+                seedTierLabel: classification.seedTierLabel,
+            },
             price: { ...itemDto({ id: currencyId, count: unitPrice * rewardCount }), balance: balances[String(currencyId)] ?? null },
             originalPrice: unitOriginalPrice * rewardCount,
             unitPrice,
@@ -471,7 +492,7 @@ async function getMysteryShop(force = false): Promise<any> {
     }
 }
 
-async function purchaseMysteryOffer(npcIdInput: unknown): Promise<any> {
+async function purchaseMysteryOffer(npcIdInput: unknown, options: { autoPolicy?: any } = {}): Promise<any> {
     const npcId = positiveInteger(npcIdInput, 'INVALID_MYSTERY_NPC_ID', 'npcId');
     return serializePurchase(async () => {
         // 购买前的校验要读实时商品，不能用 15 秒缓存，否则可能对着已下架的商品下单。
@@ -480,11 +501,31 @@ async function purchaseMysteryOffer(npcIdInput: unknown): Promise<any> {
         if (!before.active || !offer || offer.id !== npcId) {
             throw businessError('MYSTERY_OFFER_STALE', 'Mystery shop offer is no longer available');
         }
+        if (options.autoPolicy) {
+            const evaluation = evaluateMysteryOffer(offer, options.autoPolicy);
+            if (!evaluation.eligible) {
+                const error: any = businessError('MYSTERY_AUTO_POLICY_CHANGED', 'Mystery shop offer no longer matches auto-buy rules');
+                error.skipBuyReason = evaluation.skipBuyReason;
+                error.shop = before;
+                throw error;
+            }
+        }
         if (offer.price.balance !== null && offer.price.balance < offer.price.count) {
             throw businessError('INSUFFICIENT_BALANCE', 'Insufficient currency balance');
         }
 
-        await mysteryShopService.buy(npcId);
+        // 无回包请求：显式归因会随「已发送」时间戳进入最近请求列表，推送到达时仍能归因。
+        const source = getLedgerSource();
+        const prefix = source || '神秘商人';
+        const mode = source ? 'auto' : 'manual';
+        const rewardName = offer.reward.name || `物品 #${offer.reward.id}`;
+        const priceName = offer.price.name || `物品 #${offer.price.id}`;
+        await mysteryShopService.buy(npcId, {
+            key: `mystery_shop.${mode}.buy:${offer.reward.id}`,
+            label: `${prefix} 已购买「${rewardName}」×${offer.reward.count}（${priceName} ${offer.price.count}）`,
+            summary: `${prefix} 购买「${rewardName}」`,
+            method: 'MysteryShopService.Buy',
+        });
         // 下单后必须绕过缓存读真实状态，否则会拿到下单前的快照误判「未确认」。
         const shop = await getMysteryShop(true);
         if (shop.active && shop.npc?.id === npcId && shop.npc.reward.count >= offer.reward.count) {

@@ -380,15 +380,24 @@ if ! git rev-parse --verify --quiet "${SYNC_REF}^{commit}" >/dev/null; then
 fi
 
 # ---- 3. 可选：已最新检测（必须在 fetch + ref 校验之后） --------------------
-# 完整模式下本地若存在未推送提交，HEAD 必然不等于 upstream/main，仍会继续正常 push。
+# 用「合并来源是否已是 HEAD 的祖先」判断，而非 HEAD 严格相等：部署机即使带有
+# fork 独有提交/合并提交，只要上游没有前进，就不会每 30 分钟重复重建容器。
+# 完整模式下若本地还有未推送提交，仍继续走 push，不漏推。
 if [[ "$IF_UPDATED" -eq 1 ]]; then
   CURRENT_HEAD="$(git rev-parse HEAD)"
   LATEST_HEAD="$(git rev-parse "${SYNC_REF}^{commit}")"
-  if [[ "$CURRENT_HEAD" == "$LATEST_HEAD" ]]; then
-    ok "已是最新版本（${CURRENT_HEAD:0:12}），跳过合并与 Docker 重建。"
-    exit 0
+  if git merge-base --is-ancestor "$LATEST_HEAD" "$CURRENT_HEAD"; then
+    if [[ "$DEPLOY" -eq 1 ]]; then
+      ok "已是最新版本（${SYNC_REF} 已包含于 ${CURRENT_HEAD:0:12}），跳过合并与 Docker 重建。"
+      exit 0
+    fi
+    ORIGIN_HEAD="$(git rev-parse "${ORIGIN}/${BRANCH}^{commit}" 2>/dev/null || true)"
+    if [[ "$CURRENT_HEAD" == "$ORIGIN_HEAD" ]]; then
+      ok "已是最新版本（${CURRENT_HEAD:0:12}）且本地已推送，跳过合并、推送与 Docker 重建。"
+      exit 0
+    fi
   fi
-  info "检测到新版本（当前 ${CURRENT_HEAD:0:12}，最新 ${LATEST_HEAD:0:12}），继续同步。"
+  info "检测到新版本或本地待推送提交（当前 ${CURRENT_HEAD:0:12}，来源 ${LATEST_HEAD:0:12}），继续同步。"
 fi
 
 # ---- 4. merge（记录合并前 HEAD，冲突即回滚） -------------------------------

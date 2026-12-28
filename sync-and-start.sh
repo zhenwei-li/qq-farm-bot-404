@@ -24,6 +24,7 @@ ORIGIN="${ORIGIN:-origin}"
 SYNC_SOURCE="${SYNC_SOURCE:-origin}"
 
 DRY_RUN=0
+IF_UPDATED=0
 DEPLOY=0
 DEPLOY_EXPLICIT=0
 AUTO_DEPLOY_MARKER=0
@@ -90,6 +91,9 @@ usage() {
                         不 fetch、不 push、不启动容器（安全审查用）
   -d, --deploy, --server 部署机模式：从 origin(fork) 拉取最新代码并启动，不 push
   --full, --no-deploy    强制完整模式：即使存在 .deploy 标记文件也 push origin（标记文件逃生口）
+  --if-updated, --auto   fetch 后若 HEAD 与合并来源完全相同，跳过 merge/push/Docker 并退出 0；
+                        适合 cron 定时检测，仅在 fork 有新提交时重建容器。
+                        --check 不 fetch，因此无法预判是否最新，仍只打印命令。
 
 可用同名环境变量覆盖配置:
   UPSTREAM_URL  上游地址（默认 https://github.com/muyuewang/qq-farm-bot-404）
@@ -128,6 +132,9 @@ while (($# > 0)); do
     --full|--no-deploy)
       DEPLOY=0
       DEPLOY_EXPLICIT=1
+      ;;
+    --if-updated|--auto)
+      IF_UPDATED=1
       ;;
     *)
       printf '%s[错误]%s 未知参数：%s\n' "$RED" "$RESET" "$1" >&2
@@ -282,6 +289,9 @@ info "项目根目录：$SCRIPT_DIR"
 info "当前分支：${CURRENT_BRANCH}（已跟踪文件无未提交改动）"
 if [[ "$DEPLOY" -eq 1 ]]; then
   info "运行模式：部署模式（--deploy），从 ${SYNC_REMOTE} 拉取，不 push。"
+  if [[ "$IF_UPDATED" -eq 1 ]]; then
+    info "更新检测：--if-updated（已最新时跳过合并、推送与 Docker 重建）。"
+  fi
   if [[ "$NEEDS_UPSTREAM" -eq 0 ]]; then
     info "拉取来源：$SYNC_REMOTE -> ${ORIGIN_URL}（公开 fork，匿名只读）"
   else
@@ -290,6 +300,9 @@ if [[ "$DEPLOY" -eq 1 ]]; then
 else
   info "推送目标：$ORIGIN -> $ORIGIN_URL"
   info "上游来源：${UPSTREAM_URL}（只读，永不 push）"
+  if [[ "$IF_UPDATED" -eq 1 ]]; then
+    info "更新检测：--if-updated（已最新时跳过合并、推送与 Docker 重建）。"
+  fi
 fi
 
 # ---- 检查 / dry-run 模式：只看不碰 ----------------------------------------
@@ -311,6 +324,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     print_cmd 5 bash "$SCRIPT_DIR/compose.sh" up -d --build
   fi
   printf '\n'
+  if [[ "$IF_UPDATED" -eq 1 ]]; then
+    info "更新检测：--if-updated（检查模式不 fetch，无法预判是否最新）。"
+  fi
   info "安全约束："
   info "  - upstream 仅作为只读来源，脚本中不存在任何向 upstream 的 push。"
   if [[ "$DEPLOY" -eq 1 ]]; then
@@ -363,7 +379,19 @@ if ! git rev-parse --verify --quiet "${SYNC_REF}^{commit}" >/dev/null; then
   fi
 fi
 
-# ---- 3. merge（记录合并前 HEAD，冲突即回滚） -------------------------------
+# ---- 3. 可选：已最新检测（必须在 fetch + ref 校验之后） --------------------
+# 完整模式下本地若存在未推送提交，HEAD 必然不等于 upstream/main，仍会继续正常 push。
+if [[ "$IF_UPDATED" -eq 1 ]]; then
+  CURRENT_HEAD="$(git rev-parse HEAD)"
+  LATEST_HEAD="$(git rev-parse "${SYNC_REF}^{commit}")"
+  if [[ "$CURRENT_HEAD" == "$LATEST_HEAD" ]]; then
+    ok "已是最新版本（${CURRENT_HEAD:0:12}），跳过合并与 Docker 重建。"
+    exit 0
+  fi
+  info "检测到新版本（当前 ${CURRENT_HEAD:0:12}，最新 ${LATEST_HEAD:0:12}），继续同步。"
+fi
+
+# ---- 4. merge（记录合并前 HEAD，冲突即回滚） -------------------------------
 PRE_MERGE_HEAD="$(git rev-parse HEAD)"
 step "合并 $SYNC_REF 到 ${BRANCH}（策略：merge）..."
 
@@ -399,7 +427,7 @@ if ! git merge --no-edit "$SYNC_REF"; then
 fi
 ok "合并完成（合并前 HEAD：${PRE_MERGE_HEAD:0:12}）。"
 
-# ---- 4. push：仅推到自己的 fork，失败则不启动 Docker -----------------------
+# ---- 5. push：仅推到自己的 fork，失败则不启动 Docker -----------------------
 if [[ "$DEPLOY" -eq 1 ]]; then
   step "跳过 push（部署模式：部署机无 Git 写凭据，不向 ${ORIGIN} 推送）。"
 else
@@ -410,7 +438,7 @@ else
   ok "推送完成：$ORIGIN/$BRANCH"
 fi
 
-# ---- 5. 通过 compose.sh 启动 Docker ----------------------------------------
+# ---- 6. 通过 compose.sh 启动 Docker ----------------------------------------
 step "通过 compose.sh 启动 Docker（up -d --build）..."
 if ! bash "$SCRIPT_DIR/compose.sh" up -d --build; then
   if [[ "$DEPLOY" -eq 1 ]]; then
@@ -421,7 +449,7 @@ if ! bash "$SCRIPT_DIR/compose.sh" up -d --build; then
 fi
 ok "Docker 容器已启动。"
 
-# ---- 6. 输出访问方式 --------------------------------------------------------
+# ---- 7. 输出访问方式 --------------------------------------------------------
 ENV_PORT="$(sed -nE 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*([^#[:space:]]+).*/\1/p' \
   "$SCRIPT_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)"
 PORT="${ENV_PORT:-3007}"

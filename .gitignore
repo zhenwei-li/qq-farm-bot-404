@@ -67,3 +67,11 @@ __pycache__/
 
 # Deployment marker (auto-enables deploy mode in sync-and-start.sh; local only)
 .deploy
+
+# Unattended auto-update runtime files (local only)
+auto-update.log
+.auto-update.lock
+.auto-update.lock.*
+.no-auto-update
+.auto-update.output.*
+auto-update.log.rotate.*

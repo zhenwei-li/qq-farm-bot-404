@@ -196,6 +196,20 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 
 如需显式指定基础镜像或 pnpm 版本，也可以配置 `NODE_IMAGE` 和 `PNPM_VERSION`。修改构建参数或排查旧缓存问题时请执行 `docker compose build --pull --no-cache`，确保重新拉取基础镜像并安装依赖。
 
+### 自动更新（无人值守）
+
+部署机 Cron 方案：以匿名只读方式定时 `git fetch` 上游 `muyuewang/main`，只有出现新提交时才合并并重建容器；无新提交直接跳过，不会每天无意义重启。全程不需要 GitHub 写权限、不需要 Actions 或 token；你的 fork 不会因此自动同步（如需同步 fork，可在开发机上执行 `./sync-and-start.sh` 默认模式）。
+
+先将下面路径 `/mnt/nvme0n1-4/Configs/qq-farm-bot-404` 替换为实际部署目录，否则 cron 会因路径错误而静默失效。然后在 `/etc/crontabs/root` 增加下面一条每 30 分钟执行的 cron，并运行 `/etc/init.d/cron enable && /etc/init.d/cron restart`：
+
+```cron
+*/30 * * * * bash /mnt/nvme0n1-4/Configs/qq-farm-bot-404/auto-update.sh >/dev/null 2>&1
+```
+
+`auto-update.sh` 始终使用 `SYNC_SOURCE=upstream --deploy --if-updated`，即只读上游、永不 push，并带并发锁与日志轮转。本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，二者互斥，不要同时启用。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
+
+暂停自动更新可在仓库目录执行 `touch .no-auto-update`，恢复时删除该文件；日志追加到 `auto-update.log`。需要回滚时，按日志中的旧 HEAD 执行 `git reset --hard <旧HEAD> && bash ./compose.sh up -d --build`（会丢弃该提交后的本地代码修改，请先备份）。
+
 ### 面板内更新（可选）
 
 `tools/updater` 提供宿主机侧更新器：定时检查上游新提交并推送 Bark 通知，在面板侧栏显示「新版本」徽标，支持在更新弹窗里一键构建、重启、健康检查与失败回滚。安装与配置见 [docs/updater.md](docs/updater.md)。未安装时面板只提示「尚未检测到宿主机更新器」，其余功能不受影响。

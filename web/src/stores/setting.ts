@@ -69,6 +69,14 @@ export interface AutomationConfig {
   travel_auto_activate_collection?: boolean
   /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
   travel_auto_claim_collection_score?: boolean
+  /** 宠物旅行自动出行宠物犬优先顺序（dog_id 数组；空数组=按旅行加点降序） */
+  travel_auto_dog_priority?: string[]
+  /** 自动出发（自己带行囊出游）；关闭后只接受白名单同游邀请 */
+  travel_auto_start_trip?: boolean
+  /** 自动出发每次携带的食物份数（1~9，默认 1） */
+  travel_auto_food_count?: number
+  /** 自动出发每次携带的玩具份数（0~9，默认 1；0 表示不带玩具） */
+  travel_auto_toy_count?: number
   pet_auto_feed?: boolean
   /** 目标看护天数（1~30） */
   pet_auto_feed_target_days?: number
@@ -115,6 +123,14 @@ export interface AutomationConfig {
   ranch_illustrated?: boolean
   // 培育所自动培育、闪耀动物自动放置与自动领取掉落礼包。
   ranch_lab_auto?: boolean
+  // 自动培育是否允许使用点券次数、每周点券次数上限、方案、参与动物与固定动物。
+  ranch_lab_allow_coupon?: boolean
+  ranch_lab_coupon_limit?: number
+  ranch_lab_plan?: string
+  ranch_lab_animals?: number[]
+  ranch_lab_animal?: number
+  // 自动放养背包里的闪耀幼崽到空栏位，不替换已有动物。
+  ranch_shine_stock?: boolean
   ranch_decor_place?: boolean
   ranch_decor_gift?: boolean
   ranch_open_shiny_gift?: boolean
@@ -137,6 +153,10 @@ export interface AutomationConfig {
   golden_bug_clear?: boolean
   skip_own_weed_bug?: boolean
   skip_auto_social_cleanup?: boolean
+  /** 独立定时清理自家农场普通互动道具（不含烟花）。 */
+  farm_auto_clean_interaction_items?: boolean
+  /** 独立定时点燃自家农场烟花（6001/6002）。 */
+  farm_auto_ignite_fireworks?: boolean
 }
 
 export interface IntervalsConfig {
@@ -348,6 +368,7 @@ export const useSettingStore = defineStore('setting', () => {
     loading.value = true
     try {
       const settingsPayload = {
+        automation: newSettings.automation,
         plantingStrategy: newSettings.plantingStrategy,
         prioritize2x2Crops: newSettings.prioritize2x2Crops === true,
         prioritizeGrowthTasks: newSettings.prioritizeGrowthTasks === true,
@@ -374,12 +395,6 @@ export const useSettingStore = defineStore('setting', () => {
       // worker 尚未确认应用时后端返回 202 / ok:false / unconfirmed:true，
       // 不能当成保存成功，否则 UI 会提示已生效但配置其实还没落地。
       const unconfirmed = saveResult?.unconfirmed === true || saveResult?.status === 'unconfirmed'
-
-      if (newSettings.automation) {
-        await api.post('/api/automation', newSettings.automation, {
-          headers: { 'x-account-id': accountId },
-        })
-      }
 
       await fetchSettings(accountId)
       if (unconfirmed) {

@@ -58,10 +58,97 @@ export const LOG_TAG_MODULE: Record<string, string> = {
   好友: 'friend',
   仓库: 'warehouse',
   牧场: 'ranch',
+  餐厅: 'restaurant',
   任务: 'task',
+  活动: 'activity',
+  宠物: 'pet',
   系统: 'system',
   错误: 'system',
   QQ机器人: 'qqbot',
+}
+
+/** 英文事件标识到中文展示名映射，避免日志行里在模块标签后裸露英文事件 key。 */
+export const RUNTIME_EVENT_LABELS: Record<string, string> = {
+  // 餐厅
+  restaurant_read: '读取餐厅',
+  restaurant_read_failed: '读取餐厅失败',
+  restaurant_auto: '餐厅巡查',
+  restaurant_auto_task: '餐厅任务',
+  restaurant_auto_activity: '餐厅活动',
+  restaurant_auto_mall_free: '餐厅免费福利',
+  restaurant_auto_buy_takeout: '餐厅购买外卖',
+  restaurant_auto_restock: '餐厅选菜补货',
+  restaurant_auto_clean_trash: '餐厅打扫垃圾',
+  restaurant_auto_clean_social: '餐厅清理社交',
+  restaurant_auto_use_items: '餐厅使用外卖',
+  restaurant_auto_gift_decor: '餐厅好友送花',
+  restaurant_auto_use_decor: '餐厅摆放装饰',
+  restaurant_auto_research: '餐厅研发菜谱',
+  restaurant_auto_claim_reward: '餐厅领取工资',
+  restaurant_auto_hire: '餐厅雇佣员工',
+  restaurant_auto_recall_study: '餐厅召回偷师',
+  restaurant_auto_patrol: '餐厅好友巡查',
+  restaurant_auto_study: '餐厅自动偷师',
+  restaurant_scene_restore: '餐厅恢复场景',
+  restaurant_scene_restore_retry: '餐厅恢复重试',
+  restaurant_create: '创建餐厅',
+  restaurant_rename: '餐厅改名',
+  restaurant_replace: '餐厅换菜',
+  restaurant_restock: '餐厅补货',
+  restaurant_clean: '餐厅清理',
+  restaurant_hire: '餐厅雇佣',
+  restaurant_change_staff_job: '餐厅调整岗位',
+  restaurant_rebalance_staff: '餐厅按配比调岗',
+  restaurant_claim_wage: '餐厅领工资',
+  restaurant_resign: '餐厅辞职',
+  restaurant_study_dispatch: '餐厅派遣偷师',
+  restaurant_study_recall: '餐厅召回偷师',
+  restaurant_study_pay_tuition: '餐厅结清偷师学费',
+  restaurant_trial: '餐厅试配',
+  restaurant_reveal: '餐厅配方提示',
+  restaurant_research: '餐厅研发',
+  restaurant_layout_save: '餐厅保存装修',
+  restaurant_mall_buy: '餐厅商城购买',
+  restaurant_use_item: '餐厅使用道具',
+  restaurant_task_claim: '餐厅领任务',
+  restaurant_daily_reward_claim: '餐厅每日礼包',
+  restaurant_activity_claim: '餐厅活动领奖',
+  restaurant_battle_pass_claim: '餐厅爆单领奖',
+  restaurant_battle_pass_empty_claim: '餐厅爆单空领',
+  restaurant_activity_entry_skip: '餐厅活动跳过',
+  restaurant_activity_field_skip: '餐厅活动字段跳过',
+  restaurant_activity_field_fallback: '餐厅活动降级解码',
+  restaurant_activity_operate_field_skip: '餐厅活动操作跳过',
+  // 牧场补充
+  ranch_giant_book_read: '牧场巨兽图鉴',
+  ranch_giant_book_target: '牧场图鉴目标',
+  ranch_scene_restore_retry: '牧场恢复重试',
+  ranch_task_report: '牧场任务同步',
+  // 好友 / 任务 / 商城 / 系统
+  close_friend_auto: '密友互动',
+  interact_records: '互动记录',
+  illustrated_claim: '图鉴奖励',
+  charity_settlement_gift_open: '慈善礼盒',
+  open_companion_gift: '伴手礼盒',
+  check_fertilizer: '化肥检查',
+  check_fertilizer_normal: '普通化肥',
+  check_fertilizer_organic: '有机化肥',
+  fertilizer_auto_buy: '自动买肥',
+  rare_shop_refreshed: '稀有商店刷新',
+  antidata_received: '安全数据接收',
+  antidata_roundtrip: '安全数据上报',
+  antidata_failed: '安全数据失败',
+  tsdk_host_limitation: '环境探测跳过',
+  tsdk_task_failed: '安全任务失败',
+  connection_summary: '连接统计',
+  heartbeat_recovered: '心跳恢复',
+}
+
+export function formatRuntimeEventLabel(event: string, extraMap?: Record<string, string>): string {
+  const key = String(event || '').trim()
+  if (!key)
+    return ''
+  return extraMap?.[key] || RUNTIME_EVENT_LABELS[key] || key
 }
 
 export function runtimeLogModule(log: RuntimeLogEntry): string {
@@ -183,4 +270,69 @@ export function compactRuntimeLogs(logs: RuntimeLogEntry[], windowMs = 2 * 60 * 
     result.push({ ...log, repeatCount: 1, lastTs: log.ts })
   }
   return result
+}
+
+/**
+ * 场景面板（牧场、餐厅）的日志判据：后台巡检写 module=<scene>，
+ * 任务/手工动作只带 event=<scene>_* 前缀（例如牧场 daily.ts 写的是 module: 'task'），只按 module 过滤会漏，因此两者取并集。
+ * 从末尾倒扫、凑够 limit 条即停；实时缓冲里场景日志很少、通常凑不满，
+ * 所以先按原始字段（与 normalizeRuntimeLog 推导 module/event 的规则一致）粗筛，不为每条农场日志做归一化。
+ */
+export function recentSceneLogs(raw: any[], scene: string, limit: number, accept?: (entry: any) => boolean): RuntimeLogEntry[] {
+  const picked: RuntimeLogEntry[] = []
+  const prefix = `${scene}_`
+  for (let i = (raw?.length || 0) - 1; i >= 0 && picked.length < limit; i--) {
+    const entry = raw[i]
+    const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
+    const moduleName = String(meta.module || LOG_TAG_MODULE[String(entry?.tag || '')] || '')
+    const event = String(meta.event || entry?.action || '')
+    if ((moduleName !== scene && !event.startsWith(prefix)) || (accept && !accept(entry)))
+      continue
+    // 页面读取餐厅的成功计时只用于排查，不占面板；与 core/src/runtime/scene-log-store.ts 一致。
+    if (event === 'restaurant_read' && meta.result === 'success')
+      continue
+    picked.push(normalizeRuntimeLog(entry))
+  }
+  return picked.reverse()
+}
+
+/**
+ * 合并服务端按场景留存的历史与实时推送（各自已由 recentSceneLogs 截过）：
+ * 同一条日志两边都有时按 id 去重，按时间升序取最近 limit 条。
+ */
+export function mergeSceneLogs(lists: RuntimeLogEntry[][], limit: number): RuntimeLogEntry[] {
+  const byId = new Map<string, RuntimeLogEntry>()
+  for (const list of lists) {
+    for (const entry of list)
+      byId.set(entry.id, entry)
+  }
+  return [...byId.values()].sort((a, b) => a.ts - b.ts).slice(-limit)
+}
+
+/** 自动化日志带 result 位，折成徽标；没有 result 的普通日志不显示徽标。 */
+export function runtimeLogBadge(log: RuntimeLogEntry): { text: string, class: string } | null {
+  const result = String(log.meta?.result || '')
+  if (result === 'ok')
+    return { text: '完成', class: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' }
+  if (result === 'skipped')
+    return { text: '跳过', class: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300' }
+  if (result === 'error')
+    return { text: '失败', class: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' }
+  return null
+}
+
+export function runtimeLogRowClass(log: RuntimeLogEntry): string {
+  if (log.level === 'error')
+    return 'border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/20'
+  if (log.level === 'warn')
+    return 'border-amber-200 bg-amber-50/60 dark:border-amber-900/60 dark:bg-amber-950/20'
+  return 'border-transparent hover:bg-white/55 dark:hover:bg-gray-800/45'
+}
+
+/** 「YYYY-MM-DD HH:mm:ss」只留时分秒；格式不符时原样返回。 */
+export function formatRuntimeLogClock(time: string): string {
+  if (!time)
+    return ''
+  const parts = time.split(' ')
+  return parts.length > 1 ? parts[1]! : time
 }

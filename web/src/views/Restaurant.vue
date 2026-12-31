@@ -1,38 +1,85 @@
 <script setup lang="ts">
+import type { RestaurantPage, RestaurantSection } from '@/stores/restaurant'
 import { storeToRefs } from 'pinia'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
+import RestaurantTaskPanel from '@/components/RestaurantTaskPanel.vue'
+import RestaurantDecorRoom from '@/components/RestaurantDecorRoom.vue'
+import { useDiamondBalance } from '@/composables/useDiamondBalance'
+import { useSceneLogs } from '@/composables/useSceneLogs'
 import catalogData from '@/data/restaurantCatalog.json'
 import { getPlatformLabel, useAccountStore } from '@/stores/account'
-import { useRestaurantStore, type RestaurantSection } from '@/stores/restaurant'
+import { useRestaurantStore } from '@/stores/restaurant'
+import { useSceneStore } from '@/stores/scene'
 import { useStatusStore } from '@/stores/status'
 import { useToastStore } from '@/stores/toast'
+import { resolveRestaurantCurrencyCounts } from '@/utils/restaurant-currency'
+import { formatRuntimeLogClock, runtimeLogRowClass } from '@/utils/runtime-log'
 
-interface SectionTab { key: RestaurantSection, label: string, icon: string, path: string }
+const props = defineProps<{ page: RestaurantPage }>()
+
+interface SectionTab { key: RestaurantSection, label: string, icon: string }
 
 const TABS: SectionTab[] = [
-  { key: 'overview', label: '概览', icon: 'i-carbon-dashboard', path: '/restaurant' },
-  { key: 'personal', label: '个人', icon: 'i-carbon-sprout', path: '/restaurant/personal' },
-  { key: 'recipes', label: '菜谱', icon: 'i-carbon-book', path: '/restaurant/recipes' },
-  { key: 'warehouse', label: '仓库', icon: 'i-carbon-cube', path: '/restaurant/warehouse' },
-  { key: 'mall', label: '商城', icon: 'i-carbon-shopping-cart', path: '/restaurant/mall' },
-  { key: 'work', label: '工作', icon: 'i-carbon-user-multiple', path: '/restaurant/work' },
-  { key: 'friends', label: '好友', icon: 'i-carbon-user-avatar', path: '/restaurant/friends' },
+  { key: 'overview', label: '概览', icon: 'i-carbon-dashboard' },
+  { key: 'personal', label: '个人', icon: 'i-carbon-sprout' },
+  { key: 'decor', label: '装修', icon: 'i-carbon-home' },
+  { key: 'recipes', label: '菜谱', icon: 'i-carbon-book' },
+  { key: 'warehouse', label: '仓库', icon: 'i-carbon-cube' },
+  { key: 'mall', label: '商城', icon: 'i-carbon-shopping-cart' },
+  { key: 'work', label: '工作', icon: 'i-carbon-user-multiple' },
+  { key: 'friends', label: '好友', icon: 'i-carbon-user-avatar' },
+  { key: 'myTasks', label: '我的任务', icon: 'i-carbon-task' },
+  { key: 'opening', label: '开业大吉', icon: 'i-carbon-gift' },
+  { key: 'battlePass', label: '爆单计划', icon: 'i-carbon-growth' },
 ]
+// 侧栏入口（page）到页内分区的归属；第一个是进入该页时的默认分区。
+const PAGE_SECTIONS: Record<RestaurantPage, RestaurantSection[]> = {
+  overview: ['overview'],
+  personal: ['personal', 'decor', 'warehouse', 'work', 'myTasks'],
+  friends: ['friends'],
+  activity: ['opening', 'battlePass'],
+  mall: ['mall'],
+  recipes: ['recipes'],
+}
 
 const CATALOG: any = catalogData
 const CUISINES = Object.entries(CATALOG.cuisines || {}).map(([id, name]) => ({ id: Number(id), name: String(name) }))
 const ITEM_NAMES: Record<string, string> = Object.fromEntries(Object.entries(CATALOG.items || {}).map(([id, meta]: [string, any]) => [id, String(meta?.name || '')]))
 const RECIPE_STATUS_NAMES: Record<number, string> = { 0: '未掌握', 1: '待研发', 2: '已掌握', 3: '等级不足', 4: '研发中' }
 const ITEM_ICONS: Record<string, string> = {
+  '1001': '/restaurant-assets/items/1001.png',
+  '1004': '/restaurant-assets/items/1004.png',
   '1034': '/restaurant-assets/items/1034.png',
   '1035': '/restaurant-assets/items/1035.png',
   '1036': '/restaurant-assets/items/1036.png',
+  '1060': '/restaurant-assets/items/1060.svg',
+  '1061': '/restaurant-assets/items/1061.svg',
   '1104': '/restaurant-assets/items/1104.png',
   '6020': '/restaurant-assets/items/6020.png',
+  '6021': '/restaurant-assets/items/6021.png',
+  '6022': '/restaurant-assets/items/6022.png',
+  '6023': '/restaurant-assets/items/6023.png',
   '80041': '/restaurant-assets/items/80041.png',
+  '80042': '/restaurant-assets/items/80042.png',
+  '80043': '/restaurant-assets/items/80043.png',
+  '101408': '/restaurant-assets/items/101408.svg',
+  '101409': '/restaurant-assets/items/101408.svg',
+  '101410': '/restaurant-assets/items/101408.svg',
+  '101665': '/restaurant-assets/items/101665.svg',
+  '101666': '/restaurant-assets/items/101665.svg',
+  '101667': '/restaurant-assets/items/101665.svg',
+  '101670': '/restaurant-assets/items/101665.svg',
+  '101671': '/restaurant-assets/items/101665.svg',
+  '390001': '/restaurant-assets/items/390001.png',
+  '390002': '/restaurant-assets/items/390002.png',
+  '390003': '/restaurant-assets/items/390003.png',
+  '390004': '/restaurant-assets/items/390004.png',
+  '390005': '/restaurant-assets/items/390005.png',
+  '390006': '/restaurant-assets/items/390006.png',
 }
 
 const toast = useToastStore()
@@ -41,11 +88,13 @@ const { state, loading, busy, error, notice, visit, layoutPreview } = storeToRef
 const accountStore = useAccountStore()
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
 const statusStore = useStatusStore()
-const { status, currentStatusReady } = storeToRefs(statusStore)
+const sceneStore = useSceneStore()
+const { status, currentStatusReady, realtimeConnected } = storeToRefs(statusStore)
 const failedAvatar = ref('')
 
-const section = ref<RestaurantSection>('overview')
-const sectionOptions = TABS.map(tab => ({ value: tab.key, label: tab.label, icon: tab.icon }))
+const subTabs = computed(() => TABS.filter(tab => PAGE_SECTIONS[props.page].includes(tab.key)))
+const section = ref<RestaurantSection>(PAGE_SECTIONS[props.page][0]!)
+const sectionOptions = computed(() => subTabs.value.map(tab => ({ value: tab.key, label: tab.label, icon: tab.icon })))
 const sectionModel = computed<string | number>({
   get: () => section.value,
   set: value => selectSection(String(value)),
@@ -55,7 +104,18 @@ const isOnline = computed(() => currentStatusReady.value && !!status.value?.conn
 const createForm = reactive({ name: '', cuisineId: 2, avatar: 1 })
 const restockCounts = reactive<Record<number, string>>({})
 const replaceSelection = reactive<Record<number, number>>({})
-const hireRoles = reactive<Record<number, number>>({})
+const hireRoles = reactive<Record<string, number>>({})
+function candidateRoleKey(candidate: any): string {
+  if (Number(candidate?.staffCfgId) > 0)
+    return `cfg:${candidate.staffCfgId}`
+  return `uid:${String(candidate?.person?.uid || candidate?.name || '')}`
+}
+function defaultCandidateRole(candidate: any): number {
+  const scopeRole = Number((candidate?.buffs || []).find((b: any) => Number(b?.scopeRole) > 0)?.scopeRole || 0)
+  if ([1, 2, 3].includes(scopeRole))
+    return scopeRole
+  return Number(candidate?.workingJob || 2)
+}
 const failedAvatars = reactive<Record<string, boolean>>({})
 const failedImages = reactive<Record<string, boolean>>({})
 
@@ -65,9 +125,13 @@ let ticker: ReturnType<typeof setInterval> | null = null
 const recipeKind = ref<'main' | 'side'>('main')
 const recipeCuisine = ref<'all' | number>('all')
 const detailDish = ref<any>(null)
+const decorTab = ref<'build' | 'skin'>('build')
+watch(decorTab, () => {
+  buildCategory.value = '全部'
+  selectedFurniture.value = null
+})
 const buildCategory = ref('全部')
 const selectedFurniture = ref<any>(null)
-const placementForm = reactive({ zoneId: 102, x: 8, y: 8, direction: 1 })
 const trialSelections = reactive<Record<number, number[]>>({})
 const mallSlot = ref<number>(8)
 const mallQuantities = reactive<Record<number, string>>({})
@@ -86,21 +150,183 @@ const platformLabel = computed(() => getPlatformLabel(currentAccount.value?.plat
 watch(avatar, () => { failedAvatar.value = '' })
 const claimableTasks = computed(() => (state.value?.tasks || []).filter((t: any) => t.canClaim).length)
 const ITEM_EMOJI: Record<string, string> = { '1004': '💎', '1034': '🪙', '1035': '⏱️', '1036': '🎫', '80041': '🥡' }
-const assetTiles = computed(() => [1034, 1036, 1004, 1035].map((id) => {
-  const found = (state.value?.bag?.items || []).find((item: any) => Number(item.itemId) === id)
-  const count = Number(found?.count || 0)
-  return {
-    id,
-    name: found?.name || itemName(id),
-    count,
-    display: id === 1035 ? formatDurationSec(count) : fmt(count),
-    icon: found?.icon || itemIcon(id),
-    emoji: ITEM_EMOJI[String(id)] || '📦',
-  }
-}))
+const CURRENCY_DEFS = [
+  { id: 1034, name: '美食金币', icon: '/restaurant-assets/items/1034.png', emoji: '🪙', duration: false },
+  { id: 1036, name: '厨神券', icon: '/restaurant-assets/items/1036.png', emoji: '🎫', duration: false },
+  { id: 1004, name: '钻石', icon: '/restaurant-assets/items/1004.png', emoji: '💎', duration: false },
+  { id: 1035, name: '时钟', icon: '/restaurant-assets/items/1035.png', emoji: '⏱️', duration: true },
+]
+const { diamond, refresh: refreshDiamond } = useDiamondBalance()
+const assetTiles = computed(() => resolveRestaurantCurrencyCounts(CURRENCY_DEFS, state.value?.bagError ? null : state.value?.bag ?? null, diamond.value).map(item => ({
+  ...item,
+  display: item.count === null ? '—' : item.duration ? formatDurationSec(item.count) : fmt(item.count),
+})))
+const RESTAURANT_LOG_LIMIT = 30
+const { entries: restaurantLogs, loading: logsLoading, refresh: loadRestaurantLogs, bindContainer: bindLogContainer, onScroll: onLogScroll } = useSceneLogs('restaurant', RESTAURANT_LOG_LIMIT, { enabled: props.page === 'overview' })
+// 快照刷新时顺带刷新钻石（接口自带 30s 节流），余额与页面数据同步变化。
+// 新日志平时靠实时推送合并；推送断开时随快照补拉一次，避免面板停在旧记录上（仅概览页有日志面板）。
+watch(() => state.value?.fetchedAt, () => {
+  void refreshDiamond()
+  if (!realtimeConnected.value && section.value === 'overview')
+    void loadRestaurantLogs()
+})
 const mallBalances = computed(() => assetTiles.value.filter(item => item.id !== 1035))
 const opening = computed(() => state.value?.opening || null)
 const battlePass = computed(() => state.value?.battlePass || null)
+// 个人页餐厅生涯直接调用官方实时接口 CareerInfoGet(scene=3)，不依赖概览快照缓存。
+const liveCareer = ref<any>(null)
+const liveCareerError = ref('')
+const liveCareerLoading = ref(false)
+const career = computed<any>(() => liveCareer.value || state.value?.career || null)
+const liveBag = ref<any>(null)
+const bagLoading = ref(false)
+const useTargetItem = ref<any>(null)
+const useTargetGid = ref('')
+const useTargetBusy = ref(false)
+const warehouseItems = computed<any[]>(() => {
+  const source = liveBag.value?.items?.length
+    ? liveBag.value.items
+    : (state.value?.bag?.items || [])
+  return source.map((item: any) => {
+    const id = Number(item.itemId || 0)
+    const meta = (CATALOG.items || {})[String(id)] || {}
+    return {
+      ...item,
+      icon: item.icon || itemIcon(id),
+      desc: item.desc || meta.desc || '',
+      effectDesc: item.effectDesc || meta.effectDesc || '',
+      canUse: item.canUse !== undefined ? !!item.canUse : Number(meta.canUse) === 1,
+      realCount: Number(item.realCount ?? item.count ?? 0),
+    }
+  })
+})
+
+let accountGeneration = 0
+watch(currentAccountId, () => {
+  accountGeneration++
+  liveCareer.value = liveBag.value = null
+  liveCareerLoading.value = bagLoading.value = false
+  resignPreview.value = trustCheck.value = detailDish.value = selectedFurniture.value = null
+})
+async function loadLiveCareer() {
+  const id = String(currentAccountId.value || '')
+  const version = accountGeneration
+  if (!id || liveCareerLoading.value)
+    return
+  liveCareerLoading.value = true
+  try {
+    const res = await api.get('/api/restaurant/career', {
+      headers: { 'x-account-id': id },
+      timeout: 30000,
+      skipErrorToast: true,
+    } as any)
+    if (version !== accountGeneration)
+      return
+    if (!res.data?.ok)
+      throw new Error(res.data?.error || '生涯读取失败')
+    liveCareer.value = res.data.data || null
+    liveCareerError.value = ''
+  }
+  catch (cause) {
+    if (version !== accountGeneration)
+      return
+    liveCareerError.value = getApiErrorMessage(cause, '生涯读取失败')
+  }
+  finally {
+    if (version === accountGeneration)
+      liveCareerLoading.value = false
+  }
+}
+
+async function loadLiveBag() {
+  const id = String(currentAccountId.value || '')
+  const version = accountGeneration
+  if (!id || bagLoading.value)
+    return
+  bagLoading.value = true
+  try {
+    const res = await api.get('/api/restaurant/bag', {
+      headers: { 'x-account-id': id },
+      timeout: 30000,
+      skipErrorToast: true,
+    } as any)
+    if (version !== accountGeneration)
+      return
+    if (!res.data?.ok)
+      throw new Error(res.data?.error || '仓库读取失败')
+    liveBag.value = res.data.data || null
+  }
+  catch (cause) {
+    if (version !== accountGeneration)
+      return
+    toast.error(getApiErrorMessage(cause, '仓库实时数量读取失败'))
+  }
+  finally {
+    if (version === accountGeneration)
+      bagLoading.value = false
+  }
+}
+
+function itemNeedsTarget(item: any): boolean {
+  return Number(item?.itemId) !== 80041 && /好友|放置/.test(String(item?.effectDesc || ''))
+}
+async function confirmUseItem() {
+  const item = useTargetItem.value
+  if (!item || useTargetBusy.value)
+    return
+  if (itemNeedsTarget(item) && !useTargetGid.value) {
+    toast.warning('请选择好友')
+    return
+  }
+  useTargetBusy.value = true
+  try {
+    const result = await act('useItem', {
+      itemId: Number(item.itemId),
+      count: 1,
+      ...(itemNeedsTarget(item) ? { hostGid: useTargetGid.value } : {}),
+    })
+    if (result) {
+      useTargetItem.value = null
+      useTargetGid.value = ''
+      await loadLiveBag()
+    }
+  }
+  finally {
+    useTargetBusy.value = false
+  }
+}
+async function useWarehouseItem(item: any) {
+  if (itemNeedsTarget(item)) {
+    useTargetItem.value = item
+    useTargetGid.value = String(state.value?.friends?.[0]?.gid || '')
+    return
+  }
+  const result = await act('useItem', { itemId: Number(item.itemId), count: 1 })
+  if (result)
+    await loadLiveBag()
+}
+const careerDecorPercent = computed(() => {
+  const c = career.value
+  const score = Number(c?.decorScore || state.value?.decor?.score || 0)
+  const next = Number(c?.nextDecorLevelScore || state.value?.decor?.nextLevelScore || 0)
+  if (!next)
+    return 0
+  return Math.min(100, Math.max(0, Math.round(score / next * 100)))
+})
+function careerDishIcon(id: unknown): string {
+  return `/restaurant-assets/dishes/${Number(id || 0)}.png`
+}
+function careerDishName(id: unknown): string {
+  return String(CATALOG.dishes?.[String(Number(id || 0))]?.name || `菜品 ${Number(id || 0)}`)
+}
+function cuisineName(id: number | string | null | undefined): string {
+  return String(CATALOG.cuisines?.[String(Number(id || 0))] || state.value?.cuisineName || '未选择菜系')
+}
+function careerBuffLabel(buff: any): string {
+  const value = Number(buff?.effectValue || 0)
+  const type = Number(buff?.type || 0)
+  return `类型 ${type} · +${fmt(value)}${value > 0 && value < 100 ? '%' : ''}`
+}
 const openingTierMax = computed(() => Math.max(1, ...(opening.value?.tiers || []).map((t: any) => Number(t.threshold || 0))))
 const openingStarPercent = computed(() => Math.min(100, Math.round(Number(opening.value?.tierPoints || 0) / openingTierMax.value * 100)))
 const battleScorePercent = computed(() => {
@@ -130,17 +356,30 @@ const battleScoreText = computed(() => {
   return fmt(pass.score)
 })
 const overviewStats = computed(() => [
-  { key: 'slots', label: '在售菜品', value: `${(state.value?.slots || []).filter((slot: any) => slot.active && slot.dishId > 0).length} 道` },
-  { key: 'orders', label: '当前订单', value: `${state.value?.orders?.length || 0} 单` },
-  { key: 'recipes', label: '已掌握菜谱', value: `${masteredRecipes.value.length} 道` },
-  { key: 'employees', label: '店铺员工', value: `${state.value?.employees?.length || 0} 人` },
-  { key: 'warehouse', label: '餐厅仓库', value: `${state.value?.bag?.usedSlots || 0}/${state.value?.bag?.capacity || '—'}` },
-  { key: 'study', label: '偷师进行中', value: `${activeDispatches.value.length} 个` },
+  { key: 'slots', label: '在售菜品', value: `${(state.value?.slots || []).filter((slot: any) => slot.active && slot.dishId > 0).length} 道`, icon: 'i-carbon-restaurant', tone: 'amber' },
+  { key: 'orders', label: '当前订单', value: `${state.value?.orders?.length || 0} 单`, icon: 'i-carbon-receipt', tone: 'sky' },
+  { key: 'recipes', label: '已掌握菜谱', value: `${masteredRecipes.value.length} 道`, icon: 'i-carbon-book', tone: 'orange' },
+  { key: 'employees', label: '店铺员工', value: `${state.value?.employees?.length || 0} 人`, icon: 'i-carbon-user-multiple', tone: 'emerald' },
+  { key: 'warehouse', label: '餐厅仓库', value: `${state.value?.bag?.usedSlots || 0}/${state.value?.bag?.capacity || '—'}`, icon: 'i-carbon-cube', tone: 'teal' },
+  { key: 'study', label: '偷师进行中', value: `${activeDispatches.value.length} 个`, icon: 'i-carbon-education', tone: 'violet' },
 ])
+const overviewForecast = computed(() => {
+  const f = state.value?.businessForecast
+  if (!f)
+    return null
+  const coinPerHour = Number(f.coinPerHour || 0)
+  const expPerHour = Number(f.expPerHour || 0)
+  const ordersPerHour = Number(f.ordersPerHour || 0)
+  const sellOutAtMs = Number(f.sellOutAtMs || 0)
+  if (!coinPerHour && !expPerHour && !ordersPerHour && !sellOutAtMs)
+    return null
+  return { coinPerHour, expPerHour, ordersPerHour, sellOutAtMs }
+})
 const overviewTodo = computed(() => [
   { label: '待补货', value: lowStockSlots.value.length, icon: 'i-carbon-inventory-management text-amber-500' },
   { label: '待领任务', value: claimableTasks.value, icon: 'i-carbon-task text-primary' },
-  { label: '偷师进行中', value: activeDispatches.value.length, icon: 'i-carbon-education text-sky-500' },
+  // 偷师只是状态，不需要处理：服务端一次只允许一处，有偷师时显示 1 但保持置灰。
+  { label: '偷师进行中', value: activeDispatches.value.length, icon: 'i-carbon-education text-sky-500', muted: true },
   { label: '可清理垃圾', value: state.value?.social?.trashes?.length || 0, icon: 'i-carbon-clean text-violet-400' },
 ])
 const mallTabs = computed<any[]>(() => state.value?.mall?.tabs || [])
@@ -148,11 +387,108 @@ const activeMallTab = computed<any>(() => mallTabs.value.find((tab: any) => Numb
 const mallProducts = computed<any[]>(() => activeMallTab.value?.products || [])
 
 const lowStockSlots = computed(() => (state.value?.slots || []).filter((slot: any) => slot.active && slot.dishId > 0 && slot.maxStock > 0 && slot.stock < slot.maxStock))
-const masteredRecipes = computed(() => (state.value?.recipes || []).filter((recipe: any) => recipe.status === 2))
-const activeDispatches = computed(() => (state.value?.studyDispatches || []).filter((d: any) => d.status === 1))
-const tasksGrowth = computed(() => (state.value?.tasks || []).filter((t: any) => t.groupName === '成长任务').sort((a: any, b: any) => a.taskId - b.taskId))
-const tasksDaily = computed(() => (state.value?.tasks || []).filter((t: any) => t.groupName === '每日任务').sort((a: any, b: any) => a.taskId - b.taskId))
-const buildItems = computed(() => (state.value?.build?.items || []).filter((item: any) => buildCategory.value === '全部' || item.category === buildCategory.value))
+const slotGroups = computed(() => {
+  const slots = state.value?.slots || []
+  return [
+    { key: 'main', label: '主菜', slots: slots.filter((slot: any) => slot.kind === 1) },
+    { key: 'side', label: '配餐', slots: slots.filter((slot: any) => slot.kind === 2) },
+  ].filter(group => group.slots.length)
+})
+const activeDispatches = computed(() => (state.value?.studyDispatches || []).filter((d: any) => [1, 2].includes(Number(d.status))))
+const decorCatalogItems = computed(() => {
+  const list = (state.value?.build?.items || []).filter((item: any) => decorTab.value === 'skin' ? !!item.isSkin : !item.isSkin)
+  if (decorTab.value !== 'skin')
+    return list
+  return [...list].sort((a: any, b: any) => (
+    Number(b.owned > 0) - Number(a.owned > 0)
+    || Number(!isBuildLocked(b)) - Number(!isBuildLocked(a))
+    || Number(a.furnitureTypeCode || 99) - Number(b.furnitureTypeCode || 99)
+    || Number(a.furnitureCfgId || 0) - Number(b.furnitureCfgId || 0)
+  ))
+})
+const SKIN_TYPE_ORDER = ['桌椅', '灶台', '出餐台', '地板', '墙纸', '门', '学艺台', '招牌', '地毯', '摆件', '墙饰']
+const decorFilterOptions = computed(() => {
+  const items = decorCatalogItems.value
+  if (decorTab.value === 'skin') {
+    const counts = new Map<string, number>()
+    for (const item of items) {
+      const t = String(item.furnitureType || item.category || '')
+      if (t) counts.set(t, (counts.get(t) || 0) + 1)
+    }
+    const ordered = [
+      ...SKIN_TYPE_ORDER.filter(t => (counts.get(t) || 0) > 0),
+      ...Array.from(counts.keys()).filter(t => !SKIN_TYPE_ORDER.includes(t)),
+    ]
+    return [
+      { key: '全部', label: '全部', count: items.length },
+      ...ordered.map(t => ({ key: t, label: t, count: counts.get(t) || 0 })),
+    ]
+  }
+  const baseCats = ['基础设施', '摆件', '墙饰', '地毯']
+  return [
+    { key: '全部', label: '全部', count: items.length },
+    ...baseCats.map(cat => ({ key: cat, label: cat, count: items.filter((i: any) => i.category === cat).length })),
+  ]
+})
+const buildItems = computed(() => decorCatalogItems.value.filter((item: any) => {
+  if (buildCategory.value === '全部')
+    return true
+  return decorTab.value === 'skin'
+    ? String(item.furnitureType || item.category || '') === buildCategory.value
+    : item.category === buildCategory.value
+}))
+const restaurantLevelBar = computed(() => {
+  const info = state.value?.info
+  const lp = info?.levelProgress
+  const level = Number(info?.level || 0)
+  const exp = Number(info?.exp || 0)
+  const expPerHour = Number(state.value?.businessForecast?.expPerHour || 0)
+  if (lp?.available) {
+    if (lp.maxLevel || lp.needed === null) {
+      return {
+        available: true,
+        capped: true,
+        percent: 100,
+        valueText: `${fmt(exp)} 经验`,
+        badgeText: '满级',
+        subText: '已达当前最高等级',
+      }
+    }
+    const current = Number(lp.current || 0)
+    const needed = Math.max(1, Number(lp.needed || 1))
+    const percent = Math.min(100, Math.max(0, Number(lp.percent ?? Math.round(current / needed * 100))))
+    const remain = Math.max(0, needed - current)
+    let etaText = ''
+    if (remain > 0 && expPerHour > 0) {
+      const totalMins = Math.max(1, Math.ceil(remain / expPerHour * 60))
+      const days = Math.floor(totalMins / 1440)
+      const hours = Math.floor((totalMins % 1440) / 60)
+      const mins = totalMins % 60
+      if (days > 0)
+        etaText = ` · 约 ${days} 天 ${hours} 小时升级`
+      else if (hours > 0)
+        etaText = ` · 约 ${hours} 小时 ${mins} 分钟升级`
+      else
+        etaText = ` · 约 ${mins} 分钟升级`
+    }
+    return {
+      available: true,
+      capped: false,
+      percent,
+      valueText: `${fmt(current)} / ${fmt(needed)}`,
+      badgeText: `${percent}%`,
+      subText: `距 Lv.${level + 1} 还需 ${fmt(remain)} 经验${etaText}`,
+    }
+  }
+  return {
+    available: false,
+    capped: false,
+    percent: 0,
+    valueText: `累计 ${fmt(exp)} 经验`,
+    badgeText: expPerHour > 0 ? `+${fmt(expPerHour)}/时` : '升级表待同步',
+    subText: expPerHour > 0 ? `当前 Lv.${level} · 预计每小时 +${fmt(expPerHour)} 经验（升级所需经验待同步官方配置表）` : `当前 Lv.${level} · 升级所需经验待同步官方配置表`,
+  }
+})
 const decorPercent = computed(() => {
   const decor = state.value?.decor
   if (!decor || !decor.nextLevelScore)
@@ -166,35 +502,96 @@ const warehousePercent = computed(() => {
   return Math.min(100, Math.round(bag.usedSlots / bag.capacity * 100))
 })
 
+function catalogDishLevel(dishId: unknown): number {
+  const meta = CATALOG.dishes?.[String(Number(dishId || 0))]
+  return Number(meta?.level || 0)
+}
+
+function resolveRecipeSlotState(recipe: any): any {
+  const kind = recipe.type === 'side' ? 2 : 1
+  const slots = (state.value?.slots || []).filter((slot: any) => Number(slot.kind) === kind)
+  const currentSlot = slots.find((slot: any) => slot.active && Number(slot.dishId || 0) > 0 && Number(slot.dishId) === Number(recipe.recipeId))
+  if (currentSlot) {
+    const full = Number(currentSlot.maxStock || 0) > 0 && Number(currentSlot.stock || 0) >= Number(currentSlot.maxStock || 0)
+    return full
+      ? { kind: 'full', label: '已满', slotId: currentSlot.slotId }
+      : { kind: 'restock', label: '补货', slotId: currentSlot.slotId }
+  }
+  const unlockedSlots = slots.filter((slot: any) => slot.unlocked)
+  const emptySlot = unlockedSlots.find((slot: any) => Number(slot.dishId || 0) <= 0)
+  if (emptySlot)
+    return { kind: 'place', label: '上架', slotId: emptySlot.slotId }
+  const occupiedSlots = unlockedSlots.filter((slot: any) => Number(slot.dishId || 0) > 0)
+  if (!occupiedSlots.length)
+    return { kind: 'slotFull', label: '槽位已满' }
+  const target = occupiedSlots
+    .filter((slot: any) => catalogDishLevel(slot.dishId) <= Number(recipe.level || 1))
+    .sort((a: any, b: any) => catalogDishLevel(a.dishId) - catalogDishLevel(b.dishId) || Number(a.slotId) - Number(b.slotId))[0]
+  return target
+    ? { kind: 'replace', label: '替换', slotId: target.slotId, replaceDishName: target.dishName }
+    : { kind: 'slotFull', label: '槽位已满' }
+}
+
 const completedRecipes = computed(() => {
   const map = new Map<number, any>()
   for (const p of state.value?.recipes || [])
     map.set(Number(p.recipeId), p)
+  const currentLevel = Number(state.value?.info?.level || 0)
   return Object.entries(CATALOG.dishes || {}).map(([id, raw]: [string, any]) => {
     const recipeId = Number(id)
     const progress = map.get(recipeId) || null
     const status = Number(progress?.status ?? 0)
-    return {
+    const isSide = raw.type === 'side'
+    const levelLocked = Number(progress?.levelLocked ? 1 : 0) === 1 || status === 3 || Number(raw.level || 1) > currentLevel
+    const mastered = !levelLocked && (isSide || status === 2)
+    const base = {
       ...raw,
       ...(progress || {}),
       recipeId,
       name: raw.name,
       type: raw.type,
+      isSide,
+      levelLocked,
+      mastered,
       ingredients: Array.isArray(raw.ingredients) ? raw.ingredients : [],
-      typeName: raw.type === 'side' ? '配餐' : '主菜',
+      typeName: isSide ? '配餐' : '主菜',
       cuisineName: raw.cuisineId ? (CATALOG.cuisines?.[String(raw.cuisineId)] || `菜系 ${raw.cuisineId}`) : '通用配餐',
       icon: `/restaurant-assets/dishes/${recipeId}.png`,
       progress,
       status,
-      statusName: RECIPE_STATUS_NAMES[status] || '未掌握',
+      statusName: isSide ? (levelLocked ? '等级不足' : '可上架') : (RECIPE_STATUS_NAMES[status] || '未掌握'),
       trialProgress: progress?.trialProgress || { failCount: 0, canReveal: false, ingredientIds: [] },
-      canResearch: status === 1,
+      canResearch: !isSide && status === 1,
+      proficiencyMax: Number(progress?.proficiencyMax || (isSide ? 0 : 4)) || 4,
+    }
+    let cardState: any
+    if (levelLocked) {
+      cardState = { kind: 'locked', label: `需餐厅${Number(raw.level || 1)}级` }
+    } else if (isSide || status === 2) {
+      cardState = resolveRecipeSlotState(base)
+    } else if (status === 4) {
+      cardState = { kind: 'researching' }
+    } else if (status === 1) {
+      cardState = { kind: 'research' }
+    } else {
+      cardState = { kind: 'proficiency' }
+    }
+    const currentProficiency = Math.max(0, Number(base.proficiency || 0))
+    const proficiencyMax = Math.max(1, Number(base.proficiencyMax || 4))
+    return {
+      ...base,
+      cardState,
+      proficiencyPercent: cardState.kind === 'proficiency'
+        ? Math.min(100, Math.round(currentProficiency / proficiencyMax * 100))
+        : 0,
     }
   }).sort((a: any, b: any) => {
-    const rank = (x: any) => (x.status === 4 ? 0 : x.status === 1 ? 1 : x.status === 2 ? 2 : 3)
+    const rank = (x: any) => (x.cardState.kind === 'researching' ? 0 : x.cardState.kind === 'research' ? 1 : x.levelLocked ? 3 : 2)
     return rank(a) - rank(b) || Number(a.level || 0) - Number(b.level || 0) || a.recipeId - b.recipeId
   })
 })
+
+const masteredRecipes = computed(() => completedRecipes.value.filter((recipe: any) => recipe.mastered))
 
 const filteredRecipes = computed(() => completedRecipes.value.filter((recipe: any) => {
   if (recipe.type !== recipeKind.value)
@@ -207,38 +604,78 @@ const filteredRecipes = computed(() => completedRecipes.value.filter((recipe: an
 watch(
   () => [currentAccountId.value, section.value] as const,
   ([accountId, view]) => {
-    if (accountId)
-      void restaurant.load(String(accountId), view)
+    if (!accountId) {
+      restaurant.reset()
+      return
+    }
+    void restaurant.load(String(accountId), view)
+    if (view === 'personal')
+      void loadLiveCareer()
+    if (view === 'warehouse')
+      void loadLiveBag()
   },
   { immediate: true },
 )
 
+let silentSync = false
+let syncTimer: ReturnType<typeof setInterval> | undefined
+async function syncVisible() {
+  if (document.hidden || busy.value || loading.value || silentSync || !currentAccountId.value || !isOnline.value)
+    return
+  const page = section.value
+  if (page === 'myTasks')
+    return
+  if (page === 'opening' || page === 'battlePass') {
+    const event = page === 'opening' ? opening.value : battlePass.value
+    if (event && event.endMs > 0 && Date.now() >= event.endMs)
+      return
+  }
+  silentSync = true
+  try {
+    if (page === 'warehouse')
+      await loadLiveBag()
+    else
+      await restaurant.load(String(currentAccountId.value), page)
+  }
+  finally {
+    silentSync = false
+  }
+}
 watch(state, (next) => {
   if (!next)
     return
   for (const candidate of next.candidates || []) {
-    if (candidate.hireable && !(candidate.staffCfgId in hireRoles))
-      hireRoles[candidate.staffCfgId] = Number(candidate.workingJob || 2)
+    const key = candidateRoleKey(candidate)
+    if (candidate.hireable && !(key in hireRoles))
+      hireRoles[key] = defaultCandidateRole(candidate)
   }
   if (Array.isArray(next.mall?.tabs) && next.mall.tabs.length && !next.mall.tabs.some((tab: any) => Number(tab.slotType) === Number(mallSlot.value)))
     mallSlot.value = Number(next.mall.tabs[0].slotType || 8)
+  if (silentSync)
+    return
   detailDish.value = null
   selectedFurniture.value = null
   restaurant.clearLayoutPreview()
 })
 
 onMounted(() => {
+  syncTimer = setInterval(syncVisible, 60000)
+  document.addEventListener('visibilitychange', syncVisible)
   ticker = setInterval(() => { nowMs.value = Date.now() }, 1000)
 })
 onBeforeUnmount(() => {
+  clearInterval(syncTimer)
+  document.removeEventListener('visibilitychange', syncVisible)
   if (ticker)
     clearInterval(ticker)
-  restaurant.reset(String(currentAccountId.value || ''))
+  // 侧栏在餐厅各页间切换时保留快照，新页加载期间不必退回空白；离开餐厅场景才清空。
+  if (sceneStore.scene !== 'restaurant')
+    restaurant.reset(String(currentAccountId.value || ''))
 })
 
 function selectSection(key: string) {
   const next = key as RestaurantSection
-  if (next === section.value || busy.value || !TABS.some(item => item.key === next))
+  if (next === section.value || busy.value || !subTabs.value.some(item => item.key === next))
     return
   section.value = next
 }
@@ -263,6 +700,25 @@ async function act(action: string, payload: Record<string, unknown> = {}) {
   }
   return result
 }
+function hasStaffEmploymentId(employee: any): boolean {
+  return /^[1-9]\d{0,18}$/.test(String(employee?.employmentId || ''))
+}
+async function changeStaffJob(employee: any, event: Event) {
+  const select = event.target as HTMLSelectElement | null
+  const current = Number(employee?.role || 0)
+  const job = Number(select?.value || 0)
+  if (!hasStaffEmploymentId(employee) || ![1, 2, 3].includes(job) || job === current) {
+    if (select)
+      select.value = String(current || 0)
+    return
+  }
+  const result = await act('changeStaffJob', { employmentId: employee.employmentId, job })
+  if (!result && select)
+    select.value = String(current || 0)
+}
+function rebalanceStaffJobs() {
+  return act('rebalanceStaffJobs', {})
+}
 function submitCreate() {
   const name = createForm.name.trim()
   if (!name) {
@@ -271,11 +727,97 @@ function submitCreate() {
   }
   void act('create', { name, cuisineId: Number(createForm.cuisineId), avatar: Number(createForm.avatar) })
 }
+
+const showRename = ref(false)
+const renameInput = ref('')
+const renameError = ref('')
+function openRenameDialog() {
+  renameInput.value = String(career.value?.name || state.value?.info?.name || '')
+  renameError.value = ''
+  showRename.value = true
+}
+async function submitRename() {
+  const name = renameInput.value.trim()
+  if (!name) {
+    renameError.value = '请填写餐厅名称'
+    return
+  }
+  if (name.length > 20) {
+    renameError.value = '餐厅名称不能超过 20 个字'
+    return
+  }
+  const result = await act('rename', { name })
+  if (!result) {
+    renameError.value = restaurant.error || '改名失败'
+    return
+  }
+  showRename.value = false
+  if (liveCareer.value)
+    liveCareer.value = { ...liveCareer.value, name }
+  await reload()
+  void loadLiveCareer()
+}
+
+function avatarFailed(key: string): boolean {
+  return !!failedImages[key]
+}
+function markAvatarFailed(key: string) {
+  failedImages[key] = true
+}
+function avatarInitial(name: unknown): string {
+  return String(name || '员').slice(0, 1)
+}
+
+const resignPreview = ref<any>(null)
+const trustCheck = ref<any>(null)
+const trustOption = ref(1)
+async function previewResign(job: any) {
+  const result = await act('previewResign', { employmentId: job.employmentId })
+  if (result?.previewResign)
+    resignPreview.value = { ...result.previewResign, shopName: job.shopName }
+}
+async function confirmResign() {
+  const employmentId = resignPreview.value?.employmentId
+  if (!employmentId)
+    return
+  const result = await act('resign', { employmentId })
+  if (result) {
+    resignPreview.value = null
+    await reload()
+  }
+}
+async function startTrustCheck(job: any) {
+  const result = await act('trustCheckStart', { employmentId: job.employmentId, option: Number(trustOption.value) || 1 })
+  if (result?.trustCheck)
+    trustCheck.value = { ...result.trustCheck, employmentId: job.employmentId, shopName: job.shopName }
+  else if (result)
+    await reload()
+}
+async function decideTrustCheck(option: number) {
+  const current = trustCheck.value
+  if (!current)
+    return
+  const result = await act('trustCheckDecide', { employmentId: current.employmentId, checkId: current.checkId, option })
+  if (result) {
+    trustCheck.value = result.trustCheck ? { ...result.trustCheck, employmentId: current.employmentId, shopName: current.shopName } : null
+    await reload()
+  }
+}
+async function markTrustCheckViewed() {
+  const current = trustCheck.value
+  if (!current)
+    return
+  const result = await act('trustCheckMarkViewed', { employmentId: current.employmentId, checkId: current.checkId })
+  if (result) {
+    trustCheck.value = null
+    await reload()
+  }
+}
 function restock(slot: any) {
   const raw = restockCounts[slot.slotId]
   const remaining = Math.max(0, Number(slot.maxStock) - Number(slot.stock))
   const count = raw === undefined || raw === '' ? remaining : Math.max(1, Math.min(remaining, Number(raw) || remaining))
-  void act('restock', { slotId: slot.slotId, count })
+  void act('restock', { dishId: slot.dishId, slotId: slot.slotId, count })
 }
 function replaceDish(slot: any) {
   const dishId = Number(replaceSelection[slot.slotId] || 0)
@@ -286,11 +828,24 @@ function replaceDish(slot: any) {
   void act('replaceDish', { slotId: slot.slotId, dishId })
 }
 function masteredChoices(slot: any) {
-  return masteredRecipes.value.filter((recipe: any) => Number(recipe.type === 'side' ? 2 : 1) === Number(slot.kind))
+  const kind = Number(slot.kind) === 2 ? 2 : 1
+  return masteredRecipes.value.filter((recipe: any) => (recipe.type === 'side' ? 2 : 1) === kind)
+}
+function restockRecipe(recipe: any) {
+  const slotId = Number(recipe?.cardState?.slotId || 0)
+  if (!slotId)
+    return
+  void act('restock', { slotId, dishId: recipe.recipeId })
+}
+function replaceRecipe(recipe: any) {
+  const slotId = Number(recipe?.cardState?.slotId || 0)
+  if (!slotId)
+    return
+  void act('replaceDish', { slotId, dishId: recipe.recipeId })
 }
 function hire(candidate: any, option: any) {
-  const role = Number(hireRoles[candidate.staffCfgId] || candidate.workingJob || 2)
-  const targetId = candidate.person?.uid && candidate.person.uid !== '0' ? Number(candidate.person.uid) : 0
+  const role = Number(hireRoles[candidateRoleKey(candidate)] || defaultCandidateRole(candidate))
+  const targetId = candidate.person?.uid && candidate.person.uid !== '0' ? String(candidate.person.uid) : ''
   void act('hire', { staffCfgId: candidate.staffCfgId, optionId: option.optionId, role, source: candidate.type || 1, targetId })
 }
 function selectedIngredients(recipe: any): number[] {
@@ -321,11 +876,6 @@ function research(recipe: any) {
   if (!recipe?.canResearch)
     return
   void act('research', { recipeId: recipe.recipeId })
-}
-function claimTask(task: any) {
-  if (!task?.canClaim)
-    return
-  void act('claimTask', { taskId: task.taskId })
 }
 function claimOpeningTask(task: any) {
   if (!task?.canClaim)
@@ -388,6 +938,7 @@ function buyMallProduct(product: any) {
   void act('buyMallGoods', {
     slotType: Number(activeMallTab.value?.slotType || mallSlot.value),
     goodsId: product.productId,
+    expected: { free: product.isFree, currency: product.price.itemId, unit: product.price.count, name: product.name },
     count: product.isFree ? 1 : mallQuantity(product),
   })
 }
@@ -406,13 +957,36 @@ function productIcon(product: any): string {
     return pic
   return product?.rewards?.[0]?.icon || ''
 }
+function dispatchTuition(d: any): { itemId: number, name: string, amount: number } | null {
+  const t = d?.tuition
+  const amount = Number(t?.amount || 0)
+  const itemId = Number(t?.itemId || 0)
+  if (itemId <= 0 || amount <= 0)
+    return null
+  return { itemId, name: String(t?.name || `道具 ${itemId}`), amount }
+}
 function recallStudy(d: any) {
+  const tuition = dispatchTuition(d)
+  if (tuition) {
+    if (tuition.itemId === 1004) {
+      if (typeof window !== 'undefined' && !window.confirm(`结清该偷师学费需消耗钻石 ×${tuition.amount}，确认支付并结算吗？`))
+        return
+      void act('payStudyTuition', { dispatchId: d.dispatchId, allowDiamond: true })
+      return
+    }
+    void act('payStudyTuition', { dispatchId: d.dispatchId })
+    return
+  }
   void act('recallStudy', { dispatchId: d.dispatchId })
 }
 function visitFriend(friend: any) {
   if (!friend?.gid)
     return
-  void act('visitFriend', { gid: friend.gid })
+  const hostType = Number(friend.hostType)
+  void act('visitFriend', {
+    gid: friend.gid,
+    ...(Number.isSafeInteger(hostType) ? { hostType } : {}),
+  })
 }
 function cleanFriend(friend: any) {
   if (!friend?.gid)
@@ -423,37 +997,39 @@ function dispatchStudy(candidate: any) {
   const gid = visit.value?.gid
   if (!gid)
     return
-  void act('dispatchStudy', { gid, recipeId: candidate.recipeId })
+  void act('dispatchStudy', {
+    gid,
+    recipeId: candidate.recipeId,
+    hostType: Number(visit.value?.hostType || 0),
+  })
 }
 function chooseFurniture(item: any) {
   selectedFurniture.value = item
-  const zoneId = item.category === '墙饰' ? 106 : 102
-  placementForm.zoneId = zoneId
-  placementForm.direction = item.category === '墙饰' ? 2 : 1
-  const cols = Math.max(4, Math.min(20, Number(state.value?.expansion?.x || 14)))
-  const rows = Math.max(4, Math.min(20, Number(state.value?.expansion?.y || 14)))
-  const occupied = new Set((state.value?.layout?.placements || [])
-    .filter((p: any) => Number(p.pos?.zoneId || p.pos?.category) === zoneId)
-    .map((p: any) => `${Number(p.pos?.x)}:${Number(p.pos?.y)}`))
-  let found = false
-  for (let y = 1; y <= rows && !found; y++) {
-    for (let x = 1; x <= cols && !found; x++) {
-      if (!occupied.has(`${x}:${y}`)) {
-        placementForm.x = x
-        placementForm.y = y
-        found = true
-      }
-    }
-  }
-  if (!found) {
-    placementForm.x = 1
-    placementForm.y = 1
-  }
   restaurant.clearLayoutPreview()
 }
 function isBuildLocked(item: any): boolean {
+  if (item?.isSkin && Number(item?.owned || 0) > 0)
+    return false
   return Number(item.unlockRestaurantLevel || 0) > Number(state.value?.info?.level || 0)
     || Number(item.unlockDecorLevel || 0) > Number(state.value?.decor?.level || 0)
+}
+function buildItemIconSrc(item: any): string {
+  const key = `build-${item.furnitureCfgId}`
+  const primary = String(item.furnitureIcon || '')
+  const fallback = String(item.fallbackIcon || '')
+  if (primary && !failedImages[key])
+    return primary
+  if (fallback && fallback !== primary && !failedImages[`${key}:fb`])
+    return fallback
+  return ''
+}
+function onBuildItemIconError(item: any) {
+  const key = `build-${item.furnitureCfgId}`
+  if (!failedImages[key]) {
+    failedImages[key] = true
+    return
+  }
+  failedImages[`${key}:fb`] = true
 }
 function lockText(item: any): string {
   const need: string[] = []
@@ -463,32 +1039,13 @@ function lockText(item: any): string {
     need.push(`装修 Lv.${item.unlockDecorLevel}`)
   return need.join(' · ') || '已解锁'
 }
-function placementPayload() {
-  if (!selectedFurniture.value)
-    return []
-  return [{
-    furnitureCfgId: selectedFurniture.value.furnitureCfgId,
-    pos: {
-      zoneId: Number(placementForm.zoneId),
-      x: Number(placementForm.x),
-      y: Number(placementForm.y),
-      direction: Number(placementForm.direction),
-    },
-  }]
+async function previewDecor(payload: any) {
+  await act('previewLayout', payload)
 }
-function previewLayout() {
-  if (!selectedFurniture.value) {
-    toast.warning('请先在上方家具目录中选择一件家具')
-    return
-  }
-  void act('previewLayout', { placements: placementPayload() })
-}
-function saveLayout() {
-  if (!selectedFurniture.value) {
-    toast.warning('请先在上方家具目录中选择一件家具')
-    return
-  }
-  void act('saveLayout', { placements: placementPayload() })
+async function saveDecor(payload: any) {
+  const result = await act('saveLayout', payload)
+  if (result)
+    await reload()
 }
 
 function fmt(value: unknown): string {
@@ -518,7 +1075,17 @@ function dispatchRemaining(d: any): number {
   const delta = Math.max(0, Math.floor((nowMs.value - Number(state.value?.fetchedAt || nowMs.value)) / 1000))
   return Math.max(0, Number(d.durationSec || 0) - Number(d.elapsedSec || 0) - delta)
 }
+function dispatchStatusText(d: any): string {
+  const tuition = dispatchTuition(d)
+  if (Number(d.status) === 2 && tuition)
+    return `待缴学费 ${tuition.name} ×${tuition.amount}`
+  if (Number(d.status) === 2)
+    return '已完成，待召回'
+  return `剩余 ${fmtRemaining(dispatchRemaining(d))}`
+}
 function dispatchProgress(d: any): number {
+  if (Number(d.status) === 2)
+    return 100
   const total = Number(d.durationSec || 0)
   if (!total)
     return 0
@@ -550,7 +1117,7 @@ function markImageFailed(key: string) {
 
 <template>
   <div class="page-stack restaurant-page">
-    <SegmentedTabs v-model="sectionModel" :options="sectionOptions" aria-label="餐厅分区" />
+    <SegmentedTabs v-if="subTabs.length > 1" v-model="sectionModel" :options="sectionOptions" aria-label="餐厅分区" />
 
     <EmptyState v-if="!currentAccountId" title="请先选择账号" description="在左侧选择账号后查看餐厅" icon="i-carbon-user-avatar" />
 
@@ -603,7 +1170,7 @@ function markImageFailed(key: string) {
           <div class="overview-band">
             <div class="overview-grid">
               <!-- 账号与餐厅信息 -->
-              <section class="ov-card ov-account">
+              <section class="ov-card ov-account ov-account--rest">
                 <div class="ov-account__head">
                   <div class="ov-avatar" :class="{ 'is-online': isOnline }">
                     <img v-if="avatar && avatar !== failedAvatar" :key="avatar" :src="avatar" alt="" @error="failedAvatar = avatar">
@@ -613,12 +1180,12 @@ function markImageFailed(key: string) {
                   <div class="min-w-0 flex-1">
                     <div class="ov-account__name-row">
                       <strong class="ov-account__name" :title="displayName">{{ displayName }}</strong>
-                      <span class="ov-level">餐厅 Lv.{{ state.info.level }}</span>
+                      <span class="ov-level ov-level--rest">餐厅 Lv.{{ state.info.level }}</span>
                     </div>
                     <div class="ov-presence">
                       <span class="ov-presence__state" :class="isOnline ? 'is-online' : 'is-offline'">{{ isOnline ? '在线' : '离线' }}</span>
                       <span class="ov-presence__item"><span class="i-carbon-store" />{{ state.info.name }}</span>
-                      <span class="ov-presence__item">{{ state.cuisineName }}</span>
+                      <span class="ov-presence__pill">{{ state.cuisineName }}</span>
                       <span v-if="platformLabel" class="ov-presence__item">{{ platformLabel }}</span>
                     </div>
                   </div>
@@ -627,43 +1194,101 @@ function markImageFailed(key: string) {
                   </BaseButton>
                 </div>
 
-                <div class="ov-exp">
-                  <div class="ov-exp__labels">
-                    <span>装修评分</span>
-                    <span class="ov-exp__value">{{ fmt(state.decor.score) }} / {{ fmt(state.decor.nextLevelScore) }}<b>{{ decorPercent }}%</b></span>
+                <div class="ov-exp-stack">
+                  <div class="ov-exp">
+                    <div class="ov-exp__labels">
+                      <span class="ov-exp__title">
+                        <img src="/restaurant-assets/items/1104.png" alt="" class="ov-exp__icon">
+                        餐厅等级 · Lv.{{ state.info.level }}
+                      </span>
+                      <span class="ov-exp__value">{{ restaurantLevelBar.valueText }}<b>{{ restaurantLevelBar.badgeText }}</b></span>
+                    </div>
+                    <div class="ov-exp__track">
+                      <div
+                        class="ov-exp__bar ov-exp__bar--level"
+                        :class="{ 'ov-exp__bar--pending': !restaurantLevelBar.available }"
+                        :style="{ width: restaurantLevelBar.available ? `${restaurantLevelBar.percent}%` : '100%' }"
+                      />
+                    </div>
                   </div>
-                  <div class="ov-exp__track">
-                    <div class="ov-exp__bar" :style="{ width: `${decorPercent}%` }" />
+
+                  <div class="ov-exp">
+                    <div class="ov-exp__labels">
+                      <span class="ov-exp__title">
+                        <img src="/restaurant-assets/ui/icon-score.png" alt="" class="ov-exp__icon">
+                        装修评分 · Lv.{{ state.decor.level }}
+                      </span>
+                      <span class="ov-exp__value">{{ fmt(state.decor.score) }} / {{ fmt(state.decor.nextLevelScore) }}<b>{{ decorPercent }}%</b></span>
+                    </div>
+                    <div class="ov-exp__track">
+                      <div class="ov-exp__bar ov-exp__bar--decor" :style="{ width: `${decorPercent}%` }" />
+                    </div>
                   </div>
                 </div>
 
+                <div v-if="overviewForecast" class="ov-forecast-strip">
+                  <span v-if="overviewForecast.coinPerHour > 0" class="ov-forecast-chip">
+                    <img src="/restaurant-assets/items/1034.png" alt="">
+                    +{{ fmt(overviewForecast.coinPerHour) }}/时
+                  </span>
+                  <span v-if="overviewForecast.expPerHour > 0" class="ov-forecast-chip">
+                    <img src="/restaurant-assets/items/1104.png" alt="">
+                    +{{ fmt(overviewForecast.expPerHour) }}/时
+                  </span>
+                  <span v-if="overviewForecast.ordersPerHour > 0" class="ov-forecast-chip">
+                    <span class="i-carbon-receipt" />
+                    {{ fmt(overviewForecast.ordersPerHour) }} 单/时
+                  </span>
+                  <span v-if="overviewForecast.sellOutAtMs > 0" class="ov-forecast-chip ov-forecast-chip--muted">
+                    <span class="i-carbon-time" />
+                    预计售罄 {{ new Date(overviewForecast.sellOutAtMs).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}
+                  </span>
+                </div>
+
                 <div class="ov-account__foot">
-                  <span>当前经验 <b>{{ fmt(state.info.exp) }}</b> · 装修等级 <b>{{ state.decor.level }}</b></span>
+                  <span>{{ restaurantLevelBar.subText }}</span>
                   <span>{{ state.info.createdAtMs ? `开店时间 ${new Date(state.info.createdAtMs).toLocaleDateString('zh-CN')}` : '餐厅经营中' }} · 距下一装修档还需 {{ fmt(Math.max(0, state.decor.nextLevelScore - state.decor.score)) }} 评分</span>
                 </div>
               </section>
 
               <!-- 餐厅资产 -->
-              <section class="ov-card">
-                <h3 class="ov-card__title">货币总览</h3>
-                <div class="ov-tiles">
-                  <div v-for="item in assetTiles" :key="item.id" class="ov-tile">
-                    <span class="ov-tile__label">
-                      <img v-if="item.icon && !failedImages[`asset-${item.id}`]" class="ov-tile__img" :src="item.icon" :alt="item.name" @error="failedImages[`asset-${item.id}`] = true">
-                      <span v-else class="ov-tile__emoji">{{ item.emoji }}</span>
-                      {{ item.name }}
-                    </span>
-                    <strong class="ov-tile__value" :title="item.display">{{ item.display }}</strong>
+              <section class="ov-card ov-card--currency">
+                <div class="ov-card__head">
+                  <h3 class="ov-card__title">
+                    <span class="i-carbon-wallet" aria-hidden="true" />
+                    货币总览
+                  </h3>
+                  <span class="ov-card__hint">餐厅资产</span>
+                </div>
+                <div class="currency-list">
+                  <div v-for="item in assetTiles" :key="item.id" class="currency-row" :class="`currency-row--${item.id}`">
+                    <div class="currency-row__badge">
+                      <img v-if="!failedImages[`asset-${item.id}`]" class="currency-row__icon" :src="item.icon" :alt="item.name" @error="failedImages[`asset-${item.id}`] = true">
+                      <span v-else class="currency-row__emoji">{{ item.emoji }}</span>
+                    </div>
+                    <div class="currency-row__body">
+                      <span class="currency-row__label">{{ item.name }}</span>
+                      <strong class="currency-row__value" :title="item.display">{{ item.display }}</strong>
+                    </div>
                   </div>
                 </div>
               </section>
 
               <!-- 经营速览 -->
-              <section class="ov-card">
-                <h3 class="ov-card__title">经营速览</h3>
-                <div class="ov-tiles">
-                  <div v-for="item in overviewStats" :key="item.key" class="ov-tile">
-                    <span class="ov-tile__label">{{ item.label }}</span>
+              <section class="ov-card ov-card--stats">
+                <div class="ov-card__head">
+                  <h3 class="ov-card__title">
+                    <span class="i-carbon-chart-bar" aria-hidden="true" />
+                    经营速览
+                  </h3>
+                  <span class="ov-card__hint">实时看板</span>
+                </div>
+                <div class="ov-tiles ov-tiles--icon">
+                  <div v-for="item in overviewStats" :key="item.key" class="ov-tile ov-tile--rich" :class="`ov-tile--${item.tone}`">
+                    <span class="ov-tile__label">
+                      <span class="ov-tile__badge"><i :class="item.icon" aria-hidden="true" /></span>
+                      {{ item.label }}
+                    </span>
                     <strong class="ov-tile__value">{{ item.value }}</strong>
                   </div>
                 </div>
@@ -671,12 +1296,159 @@ function markImageFailed(key: string) {
             </div>
           </div>
 
+          <div class="overview-ops">
+            <!-- 餐厅日志：与牧场概览同一套数据源与样式；宽屏时高度跟随右列 -->
+            <section class="rest-card overview-ops__log">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="rest-card__title flex items-center gap-2">
+                  <span class="i-carbon-catalog text-amber-500" aria-hidden="true" />
+                  餐厅日志 <small>{{ restaurantLogs.length }} 条</small>
+                </h3>
+                <BaseButton variant="secondary" size="sm" :loading="logsLoading" :disabled="logsLoading" @click="loadRestaurantLogs">
+                  刷新
+                </BaseButton>
+              </div>
+              <div v-if="state.automation" class="ov-auto-strip">
+                <span v-if="state.automation.error" class="rest-inline-error">{{ state.automation.error }}</span>
+                <template v-else>
+                  <span class="ov-auto-pill" :class="state.automation.nextRunAt ? 'ov-auto-pill--on' : 'ov-auto-pill--off'">
+                    <i class="ov-auto-pill__dot" />
+                    {{ state.automation.nextRunAt ? '下次巡查 ' + new Date(state.automation.nextRunAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '巡查已暂停' }}
+                  </span>
+                  <span class="ov-auto-budget">
+                    今日已用/预留：
+                    <b>金币 {{ fmt(state.automation.budget.spent[1034]) }}</b>
+                    · <b>厨神券 {{ fmt(state.automation.budget.spent[1036]) }}</b>
+                    · <b>钻石 {{ fmt(state.automation.budget.spent[1004]) }}</b>
+                  </span>
+                  <span v-if="state.automation.budget.pending" class="rest-inline-error">{{ state.automation.budget.pending }}结果待核对，今日自动消费暂停</span>
+                </template>
+              </div>
+              <div :ref="bindLogContainer" class="overview-ops__log-body ui-subtle-panel relative max-h-[360px] min-h-[120px] overflow-x-hidden overflow-y-auto rounded-xl p-1.5 text-sm sm:p-2" @scroll="onLogScroll">
+                <div v-if="!restaurantLogs.length" class="rest-empty rest-empty--icon">
+                  <span class="i-carbon-document-blank" aria-hidden="true" />
+                  <span>暂无餐厅日志</span>
+                </div>
+                <div
+                  v-for="entry in restaurantLogs"
+                  :key="entry.log.id"
+                  class="grid grid-cols-1 mb-0.5 gap-x-2 gap-y-1 border rounded-lg px-2.5 py-1.5 transition-colors sm:grid-cols-[auto_1fr] sm:gap-y-0"
+                  :class="runtimeLogRowClass(entry.log)"
+                >
+                  <span class="select-none whitespace-nowrap pt-0.5 text-xs text-gray-400 font-mono">{{ formatRuntimeLogClock(entry.log.time) }}</span>
+                  <div class="min-w-0 flex flex-wrap items-start gap-1">
+                    <span v-if="entry.badge" class="shrink-0 rounded px-1.5 py-0.5 text-xs font-bold" :class="entry.badge.class">
+                      {{ entry.badge.text }}
+                    </span>
+                    <span class="min-w-0 break-words leading-5" :class="entry.log.level === 'error' ? 'text-red-600 dark:text-red-400' : 'text-gray-700 dark:text-gray-300'">
+                      {{ entry.log.msg }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <div class="overview-ops__side">
+              <!-- 偷师进行中 -->
+              <section v-if="activeDispatches.length" class="rest-card study-banner">
+                <div v-for="d in activeDispatches" :key="d.dispatchId" class="study-banner__item">
+                  <img class="dish-icon dish-icon--sm" :src="d.dish.icon" :alt="d.dish.name" @error="markImageFailed(`study-${d.recipeId}`)">
+                  <div class="study-banner__body">
+                    <b>在 {{ d.hostName }} 的餐厅偷师「{{ d.dish.name }}」</b>
+                    <div class="rest-muted-text">{{ dispatchStatusText(d) }} · 已积累熟练度 {{ d.pendingMastery }}/{{ d.targetMastery }}</div>
+                    <div class="decor-progress__bar"><div :style="{ width: `${dispatchProgress(d)}%` }" /></div>
+                  </div>
+                  <div class="study-banner__actions">
+                    <BaseButton :variant="dispatchTuition(d) ? 'primary' : 'secondary'" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="recallStudy(d)">{{ dispatchTuition(d) ? '缴学费结算' : '召回' }}</BaseButton>
+                    <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" @click="detailDish = d.dish">查看</BaseButton>
+                  </div>
+                </div>
+              </section>
+              <section class="rest-card ov-todo-card">
+                <div class="rest-card__head">
+                  <h3 class="rest-card__title flex items-center gap-2">
+                    <span class="i-carbon-task text-amber-500" aria-hidden="true" />
+                    <span>待处理</span>
+                  </h3>
+                  <div class="rest-actions">
+                    <BaseButton variant="primary" size="sm" :loading="busy" :disabled="!lowStockSlots.length" @click="act('restock', { all: true })">一键补货</BaseButton>
+                    <BaseButton variant="secondary" size="sm" :loading="busy" @click="act('cleanTrash', { gid: '' })">清理自家垃圾</BaseButton>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div v-for="item in overviewTodo" :key="item.label" class="rest-todo" :class="{ 'rest-todo--zero': item.muted || !item.value }">
+                    <div class="rest-todo__head">
+                      <span class="rest-todo__icon" :class="item.icon" />
+                      <span class="rest-muted-text">{{ item.label }}</span>
+                    </div>
+                    <b>{{ item.value }}</b>
+                  </div>
+                </div>
+              </section>
+
+              <section class="rest-card">
+                <div class="rest-card__head">
+                  <h3 class="rest-card__title flex items-center gap-2">
+                    <span class="i-carbon-inventory-management text-amber-500" aria-hidden="true" />
+                    <span>库存预警</span>
+                  </h3>
+                  <span v-if="lowStockSlots.length" class="rest-tag rest-tag--warn">{{ lowStockSlots.length }} 个槽位待补货</span>
+                  <span v-else class="rest-tag rest-tag--muted">库存充足</span>
+                </div>
+                <div v-if="!lowStockSlots.length" class="rest-empty rest-empty--icon">
+                  <span class="i-carbon-checkmark-outline text-emerald-500" aria-hidden="true" />
+                  <span>菜品库存充足，暂时不需要补货</span>
+                </div>
+                <div v-for="slot in lowStockSlots" :key="slot.slotId" class="rest-row">
+                  <div class="rest-row__dish flex-1">
+                    <img class="dish-icon dish-icon--sm" :src="slot.dishIcon" :alt="slot.dishName" @error="markImageFailed(`slot-${slot.slotId}`)">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <b class="truncate">{{ slot.dishName }}</b>
+                        <span class="rest-muted-text shrink-0 tabular-nums">{{ slot.stock }} / {{ slot.maxStock }}</span>
+                      </div>
+                      <div class="decor-progress__bar mt-1.5">
+                        <div :style="{ width: `${slot.maxStock > 0 ? Math.min(100, Math.round(slot.stock / slot.maxStock * 100)) : 0}%` }" />
+                      </div>
+                    </div>
+                  </div>
+                  <BaseButton variant="secondary" size="sm" class="!h-7 !px-2.5 text-xs" :loading="busy" @click="act('restock', { dishId: slot.dishId, slotId: slot.slotId })">补满</BaseButton>
+                </div>
+              </section>
+
+              <section class="rest-card">
+                <div class="rest-card__head">
+                  <h3 class="rest-card__title flex items-center gap-2">
+                    <span class="i-carbon-receipt text-sky-500" aria-hidden="true" />
+                    <span>当前订单</span>
+                  </h3>
+                  <span v-if="state.orders.length" class="rest-tag">{{ state.orders.length }} 单接待中</span>
+                  <span v-else class="rest-tag rest-tag--muted">空闲</span>
+                </div>
+                <div v-if="!state.orders.length" class="rest-empty rest-empty--icon">
+                  <span class="i-carbon-cafe" aria-hidden="true" />
+                  <span>当前没有正在接待的订单</span>
+                </div>
+                <div v-for="order in state.orders" :key="`${order.orderId}:${order.tableId}`" class="rest-row">
+                  <div class="rest-row__dish">
+                    <img v-if="order.mainDishIcon" class="dish-icon dish-icon--sm" :src="order.mainDishIcon" :alt="order.mainDishName">
+                    <div>
+                      <b>订单 #{{ order.orderId }} · 桌号 {{ order.tableId }}</b>
+                      <div class="rest-muted-text">{{ order.mainDishName }} + {{ order.sideDishName }}</div>
+                    </div>
+                  </div>
+                  <span class="rest-tag">{{ order.remainingSec > 0 ? `剩余 ${order.remainingSec} 秒` : '已完成' }}</span>
+                </div>
+              </section>
+            </div>
+          </div>
+        </template>
+
+        <!-- 开业大吉 -->
+        <template v-else-if="section === 'opening'">
           <div v-if="state.activityError" class="rest-alert rest-alert--error">
             <span>活动数据读取失败：{{ state.activityError }}</span>
             <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="loading || busy" @click="reload">重试</BaseButton>
           </div>
-
-          <!-- 开业大吉 -->
           <section v-if="opening" class="rest-card activity-card">
             <div class="rest-card__head">
               <div>
@@ -696,7 +1468,7 @@ function markImageFailed(key: string) {
                     {{ r.name }}×{{ fmt(r.amount) }}
                   </span>
                 </div>
-                <BaseButton variant="primary" size="sm" class="!h-7 !px-2 text-xs" v-if="tier.canClaim" :loading="busy" @click="claimOpeningTier(tier)">领取</BaseButton>
+                <BaseButton v-if="tier.canClaim" variant="primary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="claimOpeningTier(tier)">领取</BaseButton>
                 <span v-else class="rest-tag" :class="{ 'rest-tag--muted': !tier.claimed }">{{ tier.claimed ? '已领取' : (tier.locked ? '未达成' : '待达成') }}</span>
               </div>
             </div>
@@ -716,14 +1488,24 @@ function markImageFailed(key: string) {
                     {{ r.name }}×{{ fmt(r.amount) }}
                   </span>
                 </div>
-                <BaseButton variant="primary" size="sm" v-if="task.canClaim" :loading="busy" @click="claimOpeningTask(task)">领取</BaseButton>
+                <BaseButton v-if="task.canClaim" variant="primary" size="sm" :loading="busy" @click="claimOpeningTask(task)">领取</BaseButton>
                 <span v-else-if="task.claimed" class="rest-tag rest-tag--muted">已领取</span>
                 <span v-else class="rest-tag rest-tag--muted">{{ task.locked ? '未解锁' : '进行中' }}</span>
               </div>
             </div>
           </section>
+          <section v-else-if="!loading" class="rest-card">
+            <div class="rest-empty">当前没有进行中的开业大吉活动</div>
+            <div class="rest-actions"><BaseButton variant="secondary" size="sm" :loading="loading || busy" @click="reload">刷新</BaseButton></div>
+          </section>
+        </template>
 
-          <!-- 爆单计划 -->
+        <!-- 爆单计划 -->
+        <template v-else-if="section === 'battlePass'">
+          <div v-if="state.activityError" class="rest-alert rest-alert--error">
+            <span>活动数据读取失败：{{ state.activityError }}</span>
+            <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="loading || busy" @click="reload">重试</BaseButton>
+          </div>
           <section v-if="battlePass" class="rest-card activity-card battle-pass-card">
             <div class="rest-card__head">
               <div>
@@ -766,130 +1548,234 @@ function markImageFailed(key: string) {
                   <span v-if="tier.paidClaimed" class="rest-muted-text">已领</span>
                   <span v-else-if="!battlePass.unlocked" class="rest-muted-text">未解锁</span>
                 </div>
-                <BaseButton variant="primary" size="sm" v-if="tier.canClaim" :loading="busy" @click="claimBattlePass(tier)">领取</BaseButton>
+                <BaseButton v-if="tier.canClaim" variant="primary" size="sm" :loading="busy" @click="claimBattlePass(tier)">领取</BaseButton>
               </div>
             </div>
           </section>
-
-          <!-- 偷师进行中 -->
-          <section v-if="activeDispatches.length" class="rest-card study-banner">
-            <div v-for="d in activeDispatches" :key="d.dispatchId" class="study-banner__item">
-              <img class="dish-icon dish-icon--sm" :src="d.dish.icon" :alt="d.dish.name" @error="markImageFailed(`study-${d.recipeId}`)">
-              <div class="study-banner__body">
-                <b>在 {{ d.hostName }} 的餐厅偷师「{{ d.dish.name }}」</b>
-                <div class="rest-muted-text">剩余 {{ fmtRemaining(dispatchRemaining(d)) }} · 已获得熟练度 {{ d.gainedMastery }}/{{ d.targetMastery }}</div>
-                <div class="decor-progress__bar"><div :style="{ width: `${dispatchProgress(d)}%` }" /></div>
-              </div>
-              <div class="study-banner__actions">
-                <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="recallStudy(d)">召回</BaseButton>
-                <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" @click="detailDish = d.dish">查看</BaseButton>
-              </div>
-            </div>
+          <section v-else-if="!loading" class="rest-card">
+            <div class="rest-empty">当前没有进行中的爆单计划活动</div>
+            <div class="rest-actions"><BaseButton variant="secondary" size="sm" :loading="loading || busy" @click="reload">刷新</BaseButton></div>
           </section>
+        </template>
 
-          <div class="min-w-0 flex flex-col gap-6">
-            <div class="min-w-0 flex flex-col gap-6">
-              <section class="farm-card rounded-2xl p-5">
-                <h3 class="mb-3 flex items-center gap-2 text-lg font-display font-medium">
-                  <span class="i-carbon-task" aria-hidden="true" /> <span>待处理</span>
-                </h3>
-                <div class="grid grid-cols-2 gap-2">
-                  <div v-for="item in overviewTodo" :key="item.label" class="rest-todo" :class="{ 'rest-todo--zero': !item.value }">
-                    <div class="rest-todo__head">
-                      <span class="rest-todo__icon" :class="item.icon" />
-                      <span class="rest-muted-text">{{ item.label }}</span>
-                    </div>
-                    <b>{{ item.value }}</b>
-                  </div>
-                </div>
-                <div class="rest-actions rest-actions--todo">
-                  <BaseButton variant="primary" size="sm" :loading="busy" :disabled="!lowStockSlots.length" @click="act('restock', { all: true })">一键补货</BaseButton>
-                  <BaseButton variant="secondary" size="sm" :loading="busy" @click="act('cleanTrash', { gid: '' })">清理自家垃圾</BaseButton>
-                </div>
-              </section>
-
-              <section class="rest-card">
-                <h3 class="rest-card__title">库存预警 <small v-if="lowStockSlots.length">{{ lowStockSlots.length }} 个槽位待补货</small></h3>
-                <div v-if="!lowStockSlots.length" class="rest-empty">菜品库存充足，暂时不需要补货</div>
-                <div v-for="slot in lowStockSlots" :key="slot.slotId" class="rest-row">
-                  <div class="rest-row__dish">
-                    <img class="dish-icon" :src="slot.dishIcon" :alt="slot.dishName" @error="markImageFailed(`slot-${slot.slotId}`)">
-                    <div>
-                      <b>{{ slot.dishName }}</b>
-                      <div class="rest-muted-text">库存 {{ slot.stock }} / {{ slot.maxStock }}</div>
-                    </div>
-                  </div>
-                  <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="act('restock', { slotId: slot.slotId })">补满</BaseButton>
-                </div>
-              </section>
-
-              <section class="rest-card">
-                <h3 class="rest-card__title">当前订单 <small v-if="state.orders.length">{{ state.orders.length }} 单</small></h3>
-                <div v-if="!state.orders.length" class="rest-empty">当前没有正在接待的订单</div>
-                <div v-for="order in state.orders" :key="`${order.orderId}:${order.tableId}`" class="rest-row">
-                  <div class="rest-row__dish">
-                    <img v-if="order.mainDishIcon" class="dish-icon dish-icon--sm" :src="order.mainDishIcon" :alt="order.mainDishName">
-                    <div>
-                      <b>订单 #{{ order.orderId }} · 桌号 {{ order.tableId }}</b>
-                      <div class="rest-muted-text">{{ order.mainDishName }} + {{ order.sideDishName }}</div>
-                    </div>
-                  </div>
-                  <span class="rest-tag">{{ order.remainingSec > 0 ? `剩余 ${order.remainingSec} 秒` : '已完成' }}</span>
-                </div>
-              </section>
-            </div>
-          </div>
-
-          <!-- 餐厅任务 -->
-          <section class="rest-card">
-            <h3 class="rest-card__title">成长任务 <small>{{ tasksGrowth.length }} 项</small></h3>
-            <div v-if="state.taskError" class="rest-inline-error">任务读取失败：{{ state.taskError }}</div>
-            <div v-else-if="!tasksGrowth.length" class="rest-empty">暂无成长任务</div>
-            <div v-else class="task-list">
-              <div v-for="task in tasksGrowth" :key="task.taskId" class="task-row">
-                <div class="task-row__main">
-                  <b>{{ task.desc }}</b>
-                  <div class="task-row__progress">
-                    <div class="decor-progress__bar"><div :style="{ width: `${Math.min(100, task.target ? task.progress / task.target * 100 : 0)}%` }" /></div>
-                    <span>{{ task.progress }}/{{ task.target }}</span>
-                  </div>
-                </div>
-                <div class="task-row__rewards">
-                  <span v-for="r in task.rewards" :key="r.itemId" class="reward-chip">
-                    <img v-if="itemIcon(r.itemId) && !failedImages[`item-${r.itemId}`]" :src="itemIcon(r.itemId)" :alt="r.name" @error="failedImages[`item-${r.itemId}`] = true">
-                    {{ r.name }}×{{ r.amount }}
-                  </span>
-                </div>
-                <BaseButton variant="primary" size="sm" v-if="task.canClaim" :loading="busy" @click="claimTask(task)">领取</BaseButton>
-                <span v-else-if="task.isClaimed" class="rest-tag rest-tag--muted">已领取</span>
-                <span v-else class="rest-tag rest-tag--muted">{{ task.completed ? '待领取' : '进行中' }}</span>
+        <!-- 装修：按小程序分「建造」「换肤」两个栏目，可视化房间拖拽编辑 -->
+        <template v-else-if="section === 'decor'">
+          <section class="rest-card build-card">
+            <div class="rest-card__head">
+              <h3 class="rest-card__title">装修 <small>装修等级 {{ state.decor.level }} · 餐厅 Lv.{{ state.info.level }}</small></h3>
+              <div class="kind-switch" role="tablist" aria-label="装修栏目">
+                <button type="button" class="kind-btn" :class="{ 'kind-btn--active': decorTab === 'build' }" @click="decorTab = 'build'">
+                  建造 <small>{{ (state.build?.items || []).filter((i: any) => !i.isSkin).length }}</small>
+                </button>
+                <button type="button" class="kind-btn" :class="{ 'kind-btn--active': decorTab === 'skin' }" @click="decorTab = 'skin'">
+                  换肤 <small>{{ (state.build?.items || []).filter((i: any) => i.isSkin).length }}</small>
+                </button>
               </div>
             </div>
-            <template v-if="tasksDaily.length">
-              <h3 class="rest-card__title rest-card__title--sub">每日任务</h3>
-              <div class="task-list">
-                <div v-for="task in tasksDaily" :key="task.taskId" class="task-row">
-                  <div class="task-row__main">
-                    <b>{{ task.desc }}</b>
-                    <div class="task-row__progress">
-                      <div class="decor-progress__bar"><div :style="{ width: `${Math.min(100, task.target ? task.progress / task.target * 100 : 0)}%` }" /></div>
-                      <span>{{ task.progress }}/{{ task.target }}</span>
-                    </div>
+            <div v-if="state.buildError" class="rest-inline-error">家具目录读取失败：{{ state.buildError }}</div>
+            <RestaurantDecorRoom
+              :placements="state.layout?.placements || []"
+              :owned="state.build?.owned || []"
+              :covers="state.layout?.covers || []"
+              :layout-id="state.layout?.layoutId || 0"
+              :expansion="state.expansion"
+              :busy="busy"
+              :layout-preview="layoutPreview"
+              :pending-item="selectedFurniture"
+              :mode="decorTab"
+              @preview="previewDecor"
+              @save="saveDecor"
+              @clear-pending="selectedFurniture = null"
+              @clear-preview="restaurant.clearLayoutPreview()"
+            />
+            <div class="filter-bar">
+              <button
+                v-for="opt in decorFilterOptions"
+                :key="opt.key"
+                type="button"
+                class="filter-chip"
+                :class="{ 'filter-chip--active': buildCategory === opt.key }"
+                @click="buildCategory = opt.key"
+              >
+                {{ opt.label }}
+                <small>{{ opt.count }}</small>
+              </button>
+            </div>
+            <div v-if="!buildItems.length" class="rest-empty">{{ decorTab === 'skin' ? '该分类暂无皮肤' : '该分类暂无家具' }}</div>
+            <div v-else class="build-grid">
+              <div v-for="item in buildItems" :key="`${item.cfgId}:${item.furnitureCfgId}`" class="build-item" :class="{ 'build-item--selected': selectedFurniture?.furnitureCfgId === item.furnitureCfgId && selectedFurniture?.cfgId === item.cfgId, 'build-item--locked': isBuildLocked(item) }">
+                <div class="build-item__icon">
+                  <img v-if="item.hasIcon && buildItemIconSrc(item)" :src="buildItemIconSrc(item)" :alt="item.name || item.furnitureType" loading="lazy" @error="onBuildItemIconError(item)">
+                  <span v-else>🪑</span>
+                  <span v-if="item.iconFallback && item.skinTheme" class="build-item__theme">{{ item.skinTheme }}</span>
+                </div>
+                <div class="build-item__body">
+                  <b>{{ item.name || item.furnitureType }} <small v-if="!item.name">#{{ item.furnitureCfgId }}</small></b>
+                  <div class="rest-muted-text">
+                    {{ item.category }} · {{ item.isSkin && item.owned > 0 ? '已拥有' : `${fmt(item.price)} 美食金币` }}
                   </div>
-                  <div class="task-row__rewards">
-                    <span v-for="r in task.rewards" :key="r.itemId" class="reward-chip">{{ r.name }}×{{ r.amount }}</span>
+                  <div class="rest-muted-text">
+                    <template v-if="item.isSkin">{{ item.furnitureType }}皮肤 · {{ item.owned > 0 ? '可直接使用' : (isBuildLocked(item) ? lockText(item) : '可购买换肤') }}</template>
+                    <template v-else>拥有 {{ item.owned }} / 上限 {{ item.limit }} · {{ item.furnitureType }} · {{ isBuildLocked(item) ? lockText(item) : '已解锁' }}</template>
                   </div>
-                  <BaseButton variant="primary" size="sm" v-if="task.canClaim" :loading="busy" @click="claimTask(task)">领取</BaseButton>
-                  <span v-else-if="task.isClaimed" class="rest-tag rest-tag--muted">已领取</span>
-                  <span v-else class="rest-tag rest-tag--muted">{{ task.completed ? '待领取' : '进行中' }}</span>
+                </div>
+                <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :disabled="isBuildLocked(item)" @click="chooseFurniture(item)">
+                  {{ isBuildLocked(item) ? lockText(item) : (item.isSkin ? '换肤' : '摆放') }}
+                </BaseButton>
+              </div>
+            </div>
+
+            <div v-if="selectedFurniture?.isSkin" class="skin-selection-tip">
+              <div class="rest-row__dish">
+                <img v-if="selectedFurniture.hasIcon" class="dish-icon dish-icon--sm" :src="selectedFurniture.furnitureIcon" :alt="selectedFurniture.name || selectedFurniture.furnitureType">
+                <div>
+                  <b>换肤：{{ selectedFurniture.name || selectedFurniture.furnitureType }}</b>
+                  <div class="rest-muted-text">{{ selectedFurniture.category }} · 在房间中点击高亮的同款家具即可应用，支持拖动调整位置</div>
                 </div>
               </div>
-            </template>
+              <button type="button" class="link-btn" @click="selectedFurniture = null">取消选择</button>
+            </div>
           </section>
         </template>
 
         <!-- 个人 -->
         <template v-else-if="section === 'personal'">
+          <section class="rest-card career-card">
+            <div class="rest-card__head">
+              <h3 class="rest-card__title">餐厅生涯</h3>
+              <div class="flex items-center gap-2">
+                <span class="rest-tag">官方实时接口 · 餐厅场景</span>
+                <BaseButton variant="ghost" size="sm" :loading="liveCareerLoading" title="刷新餐厅生涯" @click="loadLiveCareer">刷新</BaseButton>
+              </div>
+            </div>
+            <div v-if="liveCareerError" class="rest-inline-error">生涯读取失败：{{ liveCareerError }}</div>
+            <div v-else-if="!career" class="rest-empty">生涯信息待同步</div>
+            <template v-else>
+              <div class="career-grid">
+                <div class="career-stat career-stat--amber">
+                  <div class="career-stat__icon">
+                    <span class="i-carbon-store" aria-hidden="true" />
+                  </div>
+                  <div class="career-stat__body">
+                    <div class="career-stat__head">
+                      <span class="career-stat__label">餐馆名称</span>
+                      <button type="button" class="career-rename-btn" title="编辑餐厅名" @click="openRenameDialog">
+                        <span class="i-carbon-edit" aria-hidden="true" />编辑
+                      </button>
+                    </div>
+                    <strong class="career-stat__value" :title="career.name || state.info.name">{{ career.name || state.info.name }}</strong>
+                    <span class="career-stat__sub">{{ state.info.createdAtMs ? `开店 ${new Date(state.info.createdAtMs).toLocaleDateString('zh-CN')}` : '营业中' }}</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--sky">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/items/1104.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">餐厅等级 / 经验</span>
+                    <strong class="career-stat__value">Lv.{{ career.level || state.info.level }}</strong>
+                    <span class="career-stat__sub">累计经验 {{ fmt(career.exp || state.info.exp) }}</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--orange">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/ui/tab-main.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">当前菜系</span>
+                    <strong class="career-stat__value">{{ cuisineName(career.cuisineId || state.cuisineId) }}</strong>
+                    <span class="career-stat__sub">招牌主菜系</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--emerald">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/ui/icon-score.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">装潢等级 / 评分</span>
+                    <strong class="career-stat__value">Lv.{{ career.decorLevel || state.decor.level || 0 }}</strong>
+                    <span class="career-stat__sub">评分 {{ fmt(career.decorScore || state.decor.score) }}</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--gold">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/items/80041.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">累计售出</span>
+                    <strong class="career-stat__value">{{ fmt(career.totalSold) }} <small>份</small></strong>
+                    <span class="career-stat__sub">历史总出餐量</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--teal">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/ui/tab-side.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">主餐 / 配餐售出</span>
+                    <strong class="career-stat__value">{{ fmt(career.totalMainSold) }} / {{ fmt(career.totalSideSold) }}</strong>
+                    <span class="career-stat__sub">主菜 {{ fmt(career.totalMainSold) }} · 配餐 {{ fmt(career.totalSideSold) }}</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--violet">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/ui/icon-eat.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">蹭饭次数</span>
+                    <strong class="career-stat__value">{{ fmt(career.freeloadCount) }} <small>次</small></strong>
+                    <span class="career-stat__sub">串门品尝记录</span>
+                  </div>
+                </div>
+
+                <div class="career-stat career-stat--rose">
+                  <div class="career-stat__icon">
+                    <img src="/restaurant-assets/items/6022.png" alt="" aria-hidden="true">
+                  </div>
+                  <div class="career-stat__body">
+                    <span class="career-stat__label">收到鲜花</span>
+                    <strong class="career-stat__value">{{ fmt(career.receivedFlowerCount) }} <small>朵</small></strong>
+                    <span class="career-stat__sub">好友赠礼人气</span>
+                  </div>
+                </div>
+              </div>
+              <div v-if="career.nextDecorLevelScore || state.decor.nextLevelScore" class="career-progress">
+                <div class="ov-exp__labels">
+                  <span>装潢评分进度 · 已摆放 {{ state.layout?.placements?.length || 0 }} 件家具</span>
+                  <span class="ov-exp__value">{{ fmt(career.decorScore || state.decor.score) }} / {{ fmt(career.nextDecorLevelScore || state.decor.nextLevelScore) }}<b>{{ careerDecorPercent }}%</b></span>
+                </div>
+                <div class="ov-exp__track"><div class="ov-exp__bar" :style="{ width: `${careerDecorPercent}%` }" /></div>
+              </div>
+              <div v-if="career.soldDishes?.length" class="career-section">
+                <h4 class="career-section__title">热销菜品</h4>
+                <div class="career-dish-grid">
+                  <div v-for="d in career.soldDishes" :key="`sold-${d.id}`" class="career-dish">
+                    <img :src="careerDishIcon(d.id)" :alt="careerDishName(d.id)" loading="lazy" @error="failedImages[`career-dish-${d.id}`] = true">
+                    <span class="career-dish__name" :title="careerDishName(d.id)">{{ careerDishName(d.id) }}</span>
+                    <b>售出 {{ fmt(d.count) }}</b>
+                  </div>
+                </div>
+              </div>
+              <div v-if="career.decorBuffs?.length" class="career-section">
+                <h4 class="career-section__title">装潢加成</h4>
+                <div class="task-row__rewards">
+                  <span v-for="(b, bi) in career.decorBuffs" :key="`buff-${bi}`" class="reward-chip">{{ careerBuffLabel(b) }}</span>
+                </div>
+              </div>
+              <div v-if="state.hostTuition?.cap" class="rest-muted-text career-section">今日偷师收益：{{ fmt(state.hostTuition.earned?.amount || 0) }} / {{ fmt(state.hostTuition.cap.amount) }} {{ state.hostTuition.cap.name }}</div>
+              <div v-if="state.hostLearners?.length" class="rest-muted-text career-section">
+                好友偷师待结算：
+                <span v-for="r in state.hostLearners" :key="`${r.gid}:${r.dispatchId || r.dishId}`" class="reward-chip">{{ r.name }} · {{ r.dishName }} · {{ r.tuitionName || '学费' }}×{{ fmt(r.amount) }}</span>
+              </div>
+            </template>
+          </section>
+
           <section class="rest-grid">
             <div class="rest-card">
               <div class="rest-kicker">餐厅档案</div>
@@ -932,74 +1818,6 @@ function markImageFailed(key: string) {
             <div v-if="state.layout?.placements?.length > 18" class="rest-muted-text">已展示前 18 件，共 {{ state.layout.placements.length }} 件</div>
           </section>
 
-          <!-- 建造 / 装修 -->
-          <section class="rest-card build-card">
-            <div class="rest-card__head">
-              <h3 class="rest-card__title">装修建造 <small>官方家具目录 · {{ state.build.items.length }} 件</small></h3>
-              <span class="rest-tag">装修等级 {{ state.decor.level }} · 餐厅 Lv.{{ state.info.level }}</span>
-            </div>
-            <div v-if="state.buildError" class="rest-inline-error">家具目录读取失败：{{ state.buildError }}</div>
-            <div class="filter-bar">
-              <button
-                v-for="category in ['全部', '基础设施', '摆件', '墙饰', '地毯']"
-                :key="category"
-                type="button"
-                class="filter-chip"
-                :class="{ 'filter-chip--active': buildCategory === category }"
-                @click="buildCategory = category"
-              >
-                {{ category }}
-                <small>{{ category === '全部' ? state.build.items.length : state.build.items.filter((i: any) => i.category === category).length }}</small>
-              </button>
-            </div>
-            <div v-if="!buildItems.length" class="rest-empty">该分类暂无家具</div>
-            <div v-else class="build-grid">
-              <div v-for="item in buildItems" :key="`${item.cfgId}:${item.furnitureCfgId}`" class="build-item" :class="{ 'build-item--selected': selectedFurniture?.cfgId === item.cfgId, 'build-item--locked': isBuildLocked(item) }">
-                <div class="build-item__icon">
-                  <img v-if="item.hasIcon && !failedImages[`build-${item.furnitureCfgId}`]" :src="item.furnitureIcon" :alt="item.name || item.furnitureType" loading="lazy" @error="failedImages[`build-${item.furnitureCfgId}`] = true">
-                  <span v-else>🪑</span>
-                </div>
-                <div class="build-item__body">
-                  <b>{{ item.name || item.furnitureType }} <small v-if="!item.name">#{{ item.furnitureCfgId }}</small></b>
-                  <div class="rest-muted-text">{{ item.category }} · {{ fmt(item.price) }} 美食金币</div>
-                  <div class="rest-muted-text">拥有 {{ item.owned }} / 上限 {{ item.limit }} · {{ item.isSkin ? '皮肤' : item.furnitureType }} · {{ isBuildLocked(item) ? lockText(item) : '已解锁' }}</div>
-                </div>
-                <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :disabled="isBuildLocked(item)" @click="chooseFurniture(item)">
-                  {{ isBuildLocked(item) ? lockText(item) : '摆放' }}
-                </BaseButton>
-              </div>
-            </div>
-
-            <div v-if="selectedFurniture" class="placement-panel">
-              <div class="placement-panel__head">
-                <div class="rest-row__dish">
-                  <img v-if="selectedFurniture.hasIcon" class="dish-icon dish-icon--sm" :src="selectedFurniture.furnitureIcon" :alt="selectedFurniture.name || selectedFurniture.furnitureType">
-                  <div>
-                    <b>摆放 {{ selectedFurniture.name || selectedFurniture.furnitureType }}</b>
-                    <div class="rest-muted-text">{{ selectedFurniture.category }} · 基础价 {{ fmt(selectedFurniture.price) }} 美食金币</div>
-                  </div>
-                </div>
-                <button type="button" class="link-btn" @click="selectedFurniture = null">取消选择</button>
-              </div>
-              <div class="placement-form">
-                <label><span>区域 zoneId</span><input v-model.number="placementForm.zoneId" type="number" min="1" max="999"></label>
-                <label><span>X 坐标</span><input v-model.number="placementForm.x" type="number" min="0" max="99"></label>
-                <label><span>Y 坐标</span><input v-model.number="placementForm.y" type="number" min="0" max="99"></label>
-                <label><span>朝向</span><input v-model.number="placementForm.direction" type="number" min="0" max="9"></label>
-              </div>
-              <div class="rest-actions">
-                <BaseButton variant="secondary" size="sm" :loading="busy" @click="previewLayout">预览评分与消耗</BaseButton>
-                <BaseButton variant="primary" size="sm" :loading="busy" @click="saveLayout">保存布局</BaseButton>
-              </div>
-              <div v-if="layoutPreview" class="preview-box">
-                <b>预览结果</b>
-                <div v-if="layoutPreview.decorChange" class="rest-muted-text">评分 {{ layoutPreview.decorChange.oldScore }} → {{ layoutPreview.decorChange.newScore }} {{ layoutPreview.decorChange.newDecorLevel !== layoutPreview.decorChange.oldDecorLevel ? `· 装修等级 ${layoutPreview.decorChange.oldDecorLevel} → ${layoutPreview.decorChange.newDecorLevel}` : '' }}</div>
-                <div v-if="layoutPreview.costs?.length" class="rest-muted-text">消耗：{{ layoutPreview.costs.map((c: any) => `${c.name} ×${c.amount}`).join('、') }}</div>
-                <div v-else-if="layoutPreview.cost" class="rest-muted-text">消耗：{{ layoutPreview.cost.name }} ×{{ layoutPreview.cost.amount }}</div>
-                <div v-else class="rest-muted-text">本次摆放无需额外消耗</div>
-              </div>
-            </div>
-          </section>
         </template>
 
         <!-- 菜谱 -->
@@ -1010,11 +1828,11 @@ function markImageFailed(key: string) {
               <img class="dish-icon dish-icon--sm" :src="d.dish.icon" :alt="d.dish.name">
               <div class="study-banner__body">
                 <b>在 {{ d.hostName }} 的餐厅偷师「{{ d.dish.name }}」</b>
-                <div class="rest-muted-text">剩余 {{ fmtRemaining(dispatchRemaining(d)) }} · 已获得熟练度 {{ d.gainedMastery }}/{{ d.targetMastery }}</div>
+                <div class="rest-muted-text">{{ dispatchStatusText(d) }} · 已积累熟练度 {{ d.pendingMastery }}/{{ d.targetMastery }}</div>
                 <div class="decor-progress__bar"><div :style="{ width: `${dispatchProgress(d)}%` }" /></div>
               </div>
               <div class="study-banner__actions">
-                <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="recallStudy(d)">召回</BaseButton>
+                <BaseButton :variant="dispatchTuition(d) ? 'primary' : 'secondary'" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="recallStudy(d)">{{ dispatchTuition(d) ? '缴学费结算' : '召回' }}</BaseButton>
                 <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" @click="detailDish = d.dish">查看</BaseButton>
               </div>
             </div>
@@ -1023,12 +1841,18 @@ function markImageFailed(key: string) {
           <!-- 在售菜品 -->
           <section class="rest-card">
             <div class="rest-card__head">
-              <h3 class="rest-card__title">在售菜品 <small>主菜 / 配餐槽位 · 可直接补货或更换</small></h3>
+              <h3 class="rest-card__title">在售菜品 <small>主菜 / 配餐槽位分区展示 · 可直接补货或更换</small></h3>
               <BaseButton variant="secondary" size="sm" :loading="busy" :disabled="!lowStockSlots.length" @click="act('restock', { all: true })">一键补货</BaseButton>
             </div>
             <div v-if="!state.slots.length" class="rest-empty">未读取到菜品槽位</div>
-            <div class="slot-grid">
-              <div v-for="slot in state.slots" :key="slot.slotId" class="slot-card" :class="{ 'slot-card--locked': !slot.unlocked }">
+            <div v-else class="slot-groups">
+              <section v-for="group in slotGroups" :key="group.key" class="slot-group" :class="`slot-group--${group.key}`">
+                <div class="slot-group__head">
+                  <h4>{{ group.label }}槽位</h4>
+                  <span>{{ group.slots.length }} 个槽位 · 已开放 {{ group.slots.filter((slot: any) => slot.unlocked).length }} 个</span>
+                </div>
+                <div class="slot-grid">
+                  <div v-for="slot in group.slots" :key="slot.slotId" class="slot-card" :class="{ 'slot-card--locked': !slot.unlocked }">
                 <div class="slot-card__head">
                   <span class="rest-tag">{{ slot.kindName }} · 槽位 {{ slot.slotId }}</span>
                   <span class="rest-muted-text">{{ !slot.unlocked ? `需餐厅${slot.unlockLevel}级解锁` : (slot.active && slot.dishId > 0 ? `库存 ${slot.stock}/${slot.maxStock}` : '未上架') }}</span>
@@ -1054,6 +1878,8 @@ function markImageFailed(key: string) {
                   <BaseButton variant="secondary" size="sm" :loading="busy" :disabled="!masteredChoices(slot).length" @click="replaceDish(slot)">{{ slot.active && slot.dishId > 0 ? '更换' : '上架' }}</BaseButton>
                 </div>
               </div>
+                </div>
+              </section>
             </div>
           </section>
 
@@ -1078,26 +1904,71 @@ function markImageFailed(key: string) {
             <div v-else class="rest-muted-text">配餐为全菜系通用，可从好友餐厅偷师获得新配餐。</div>
 
             <div class="recipe-grid">
-              <div v-for="recipe in filteredRecipes" :key="recipe.recipeId" class="recipe-card" :class="{ 'recipe-card--locked': recipe.status === 0 || recipe.status === 3 }">
+              <div v-for="recipe in filteredRecipes" :key="recipe.recipeId" class="recipe-card" :class="{ 'recipe-card--locked': recipe.levelLocked, 'recipe-card--side': recipe.isSide }">
                 <div class="recipe-card__top">
-                  <img class="recipe-card__img" :src="recipe.icon" :alt="recipe.name" loading="lazy" @error="markImageFailed(`recipe-${recipe.recipeId}`)">
-                  <div>
-                    <b>{{ recipe.name }}</b>
-                    <div class="rest-muted-text">{{ recipe.typeName }} · {{ recipe.cuisineName }}</div>
+                  <div class="recipe-card__thumb">
+                    <img class="recipe-card__img" :src="recipe.icon" :alt="recipe.name" loading="lazy" @error="markImageFailed(`recipe-${recipe.recipeId}`)">
+                    <span v-if="recipe.levelLocked" class="recipe-card__lock"><span class="i-carbon-locked" /></span>
+                  </div>
+                  <div class="recipe-card__info">
+                    <div class="recipe-card__name-row">
+                      <b>{{ recipe.name }}</b>
+                      <span class="recipe-level-chip">Lv.{{ recipe.level || 1 }}</span>
+                    </div>
+                    <div class="rest-muted-text recipe-card__sub">{{ recipe.typeName }}<template v-if="!recipe.isSide"> · {{ recipe.cuisineName }}</template></div>
+                    <div class="recipe-card__benefits">
+                      <span>利润 <b>{{ fmt(recipe.profit) }}</b></span>
+                      <span>经验 <b>{{ fmt(recipe.exp) }}</b></span>
+                    </div>
                   </div>
                 </div>
-                <div class="recipe-card__meta">
-                  <span :class="{ 'recipe-card__unlock--locked': recipe.status === 3 }">{{ unlockLabel(recipe) }}</span>
-                  <span v-if="recipe.profit">利润 {{ fmt(recipe.profit) }}</span>
-                  <span v-if="recipe.exp">经验 {{ fmt(recipe.exp) }}</span>
-                  <span v-if="recipe.proficiency">熟练度 {{ fmt(recipe.proficiency) }}</span>
-                </div>
                 <div class="recipe-card__foot">
-                  <span class="rest-tag" :class="{ 'rest-tag--warn': recipe.status === 4 || recipe.status === 3, 'rest-tag--muted': recipe.status === 0 }">{{ recipe.statusName }}</span>
-                  <BaseButton variant="secondary" size="sm" class="!h-7 !px-2 text-xs" v-if="recipe.status === 1" :loading="busy" @click="detailDish = recipe">试做</BaseButton>
-                  <BaseButton variant="primary" size="sm" class="!h-7 !px-2 text-xs" v-if="recipe.status === 1" :loading="busy" @click="research(recipe)">开始研发</BaseButton>
-                  <span v-else-if="recipe.status === 4" class="rest-muted-text">{{ fmtRemaining(researchRemaining(recipe)) }}</span>
-                  <button v-else type="button" class="link-btn" @click="detailDish = recipe">详情</button>
+                  <template v-if="recipe.cardState.kind === 'locked'">
+                    <span class="recipe-state-pill recipe-state-pill--locked"><span class="i-carbon-locked" />{{ recipe.cardState.label }}</span>
+                  </template>
+                  <template v-else-if="recipe.cardState.kind === 'proficiency'">
+                    <div class="recipe-proficiency">
+                      <div class="recipe-proficiency__bar"><span :style="{ width: `${recipe.proficiencyPercent}%` }" /></div>
+                      <span class="recipe-proficiency__text">熟练度 {{ Math.max(0, Number(recipe.proficiency || 0)) }}/{{ recipe.proficiencyMax }}</span>
+                    </div>
+                  </template>
+                  <template v-else-if="recipe.cardState.kind === 'researching'">
+                    <span class="recipe-state-pill recipe-state-pill--warn">研发中</span>
+                    <span class="rest-muted-text">{{ fmtRemaining(researchRemaining(recipe)) }}</span>
+                  </template>
+                  <template v-else-if="recipe.cardState.kind === 'research'">
+                    <span class="recipe-state-pill recipe-state-pill--warn">待研发</span>
+                    <BaseButton v-if="recipe.status === 1" variant="secondary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="detailDish = recipe">试做</BaseButton>
+                    <BaseButton v-if="recipe.status === 1" variant="primary" size="sm" class="!h-7 !px-2 text-xs" :loading="busy" @click="research(recipe)">研发</BaseButton>
+                  </template>
+                  <template v-else-if="recipe.cardState.kind === 'full' || recipe.cardState.kind === 'slotFull'">
+                    <span class="recipe-state-pill recipe-state-pill--full">{{ recipe.cardState.label }}</span>
+                  </template>
+                  <template v-else>
+                    <span class="recipe-card__slot-hint">{{ recipe.cardState.kind === 'replace' && recipe.cardState.replaceDishName ? `替换 ${recipe.cardState.replaceDishName}` : recipe.cardState.kind === 'place' ? `槽位 ${recipe.cardState.slotId}` : `槽位 ${recipe.cardState.slotId}` }}</span>
+                    <button
+                      v-if="recipe.cardState.kind === 'restock'"
+                      type="button"
+                      class="recipe-action-btn recipe-action-btn--restock"
+                      :disabled="busy"
+                      @click="restockRecipe(recipe)"
+                    >{{ recipe.cardState.label }}</button>
+                    <button
+                      v-else-if="recipe.cardState.kind === 'replace'"
+                      type="button"
+                      class="recipe-action-btn recipe-action-btn--replace"
+                      :disabled="busy"
+                      @click="replaceRecipe(recipe)"
+                    >{{ recipe.cardState.label }}</button>
+                    <button
+                      v-else-if="recipe.cardState.kind === 'place'"
+                      type="button"
+                      class="recipe-action-btn recipe-action-btn--place"
+                      :disabled="busy"
+                      @click="replaceRecipe(recipe)"
+                    >{{ recipe.cardState.label }}</button>
+                  </template>
+                  <button type="button" class="recipe-card__detail-link" @click="detailDish = recipe">详情</button>
                 </div>
               </div>
             </div>
@@ -1108,19 +1979,48 @@ function markImageFailed(key: string) {
         <template v-else-if="section === 'warehouse'">
           <section class="rest-card">
             <div class="rest-card__head">
-              <h3 class="rest-card__title">餐厅仓库 <small>{{ state.bag.usedSlots }}/{{ state.bag.capacity || '—' }} 格 · {{ state.bag.items.length }} 种道具</small></h3>
-              <span class="rest-tag">道具仓库</span>
+              <h3 class="rest-card__title">餐厅仓库 <small>{{ liveBag?.usedSlots ?? state.bag.usedSlots }}/{{ liveBag?.capacity ?? state.bag.capacity ?? '—' }} 格 · {{ warehouseItems.length }} 种道具</small></h3>
+              <div class="flex items-center gap-2">
+                <span class="rest-tag">{{ bagLoading ? '正在同步实时数量…' : '实时数量' }}</span>
+                <BaseButton variant="ghost" size="sm" :loading="bagLoading" @click="loadLiveBag">刷新</BaseButton>
+              </div>
             </div>
             <div v-if="state.bagError" class="rest-inline-error">仓库读取失败：{{ state.bagError }}</div>
             <div class="warehouse-bar"><div :style="{ width: `${warehousePercent}%` }" /></div>
-            <div v-if="!state.bag.items.length" class="rest-empty">仓库里暂时没有餐厅道具</div>
-            <div v-else class="warehouse-grid">
-              <div v-for="item in state.bag.items" :key="item.itemId" class="warehouse-item">
-                <img v-if="item.icon && !failedImages[`bag-${item.itemId}`]" :src="item.icon" :alt="item.name" @error="failedImages[`bag-${item.itemId}`] = true">
-                <div v-else class="warehouse-item__fallback">{{ currencyEmoji(item.itemId) }}</div>
-                <b>{{ item.name }}</b>
-                <span>×{{ fmt(item.count) }}</span>
+            <div v-if="!warehouseItems.length" class="rest-empty">仓库里暂时没有餐厅道具</div>
+            <div v-else class="warehouse-grid warehouse-grid--detail">
+              <div v-for="item in warehouseItems" :key="item.itemId" class="warehouse-item warehouse-item--detail">
+                <div class="warehouse-item__top">
+                  <img v-if="item.icon && !failedImages[`bag-${item.itemId}`]" :src="item.icon" :alt="item.name" @error="failedImages[`bag-${item.itemId}`] = true">
+                  <div v-else class="warehouse-item__fallback">{{ currencyEmoji(item.itemId) }}</div>
+                  <div class="warehouse-item__info">
+                    <b>{{ item.name }}</b>
+                    <span class="warehouse-item__count">实时数量 ×{{ fmt(item.realCount) }}</span>
+                    <span class="rest-tag" :class="item.canUse ? 'rest-tag--warn' : 'rest-tag--muted'">{{ item.canUse ? '可使用' : '不可直接使用' }}</span>
+                  </div>
+                </div>
+                <p v-if="item.desc" class="warehouse-item__desc">{{ item.desc }}</p>
+                <p v-if="item.effectDesc && item.effectDesc !== item.desc" class="warehouse-item__effect">{{ item.effectDesc.replace(/<[^>]*>/g, '') }}</p>
+                <div class="warehouse-item__actions">
+                  <BaseButton v-if="item.canUse" size="sm" variant="primary" :disabled="item.realCount <= 0 || busy" :loading="useTargetBusy && useTargetItem?.itemId === item.itemId" @click="useWarehouseItem(item)">使用</BaseButton>
+                  <span v-else class="rest-muted-text">仅用于对应玩法</span>
+                </div>
               </div>
+            </div>
+          </section>
+
+          <!-- 使用互动类道具时选择好友 -->
+          <section v-if="useTargetItem" class="rest-card">
+            <div class="rest-card__head">
+              <h3 class="rest-card__title">使用「{{ useTargetItem.name }}」 <small>请选择目标好友餐厅</small></h3>
+              <button type="button" class="link-btn" @click="useTargetItem = null">取消</button>
+            </div>
+            <div v-if="!state.friends.length" class="rest-empty">未读取到好友列表，无法放置互动道具</div>
+            <div v-else class="flex flex-wrap items-center gap-2">
+              <select v-model="useTargetGid" class="rst-select">
+                <option v-for="f in state.friends" :key="f.gid" :value="f.gid">{{ f.name }}（{{ f.gid }}）</option>
+              </select>
+              <BaseButton size="sm" variant="primary" :loading="useTargetBusy || busy" @click="confirmUseItem">确认使用 ×1</BaseButton>
             </div>
           </section>
         </template>
@@ -1220,14 +2120,30 @@ function markImageFailed(key: string) {
         <template v-else-if="section === 'work'">
           <section class="rest-grid">
             <div class="rest-card rest-card--staff">
-              <h3 class="rest-card__title">店铺员工 <small>{{ state.employees.length }}/{{ state.employ.capacity || '—' }}</small></h3>
-              <div v-if="state.employ.slots?.length" class="rest-muted-text">岗位配额：{{ state.employ.slots.map((q: any) => `${q.roleName} ${q.count}/${q.max}`).join(' · ') }}</div>
+              <div class="rest-card__head">
+                <h3 class="rest-card__title">店铺员工 <small>{{ state.employees.length }}/{{ state.employ.capacity || '—' }}</small></h3>
+                <BaseButton variant="secondary" size="sm" :loading="busy" :disabled="!state.employees.length" @click="rebalanceStaffJobs">按配比调整岗位</BaseButton>
+              </div>
+              <div v-if="state.employ.slots?.length" class="rest-muted-text">岗位配额：{{ state.employ.slots.map((q: any) => `${q.roleName} ${q.count}/${q.max > 0 ? q.max : '不限'}`).join(' · ') }}</div>
               <div v-if="!state.employees.length" class="rest-empty">暂无员工，可在下方人才市场雇佣</div>
               <div v-for="employee in state.employees" :key="employee.id || employee.instanceId" class="employee-row">
-                <div class="employee-avatar">{{ String(employee.name || '员').slice(0, 1) }}</div>
+                <img v-if="employee.avatar && !avatarFailed(`employee-${employee.id || employee.instanceId}`)" class="employee-avatar employee-avatar--img" :src="employee.avatar" :alt="employee.name" @error="markAvatarFailed(`employee-${employee.id || employee.instanceId}`)">
+                <div v-else class="employee-avatar">{{ avatarInitial(employee.name) }}</div>
                 <div class="employee-row__body">
                   <b>{{ employee.name }}</b>
-                  <span class="rest-tag">{{ employee.roleName }}</span>
+                  <select
+                    v-if="hasStaffEmploymentId(employee)"
+                    class="employee-role-select"
+                    :value="employee.role"
+                    :disabled="busy || employee.expired || employee.canChangeJob === false"
+                    :title="employee.canChangeJob === false ? '该员工当前不可调整岗位' : '调整岗位'"
+                    @change="changeStaffJob(employee, $event)"
+                  >
+                    <option :value="1">厨师</option>
+                    <option :value="2">服务员</option>
+                    <option :value="3">安保</option>
+                  </select>
+                  <span v-else class="rest-tag">{{ employee.roleName }}</span>
                   <span v-if="employee.sourceName" class="rest-tag rest-tag--muted">{{ employee.sourceName }}</span>
                   <span v-for="b in employee.buffs || []" :key="`${employee.id}:${b.cfgId}:${b.type}`" class="rest-tag rest-tag--muted">{{ b.name }}</span>
                   <div class="rest-muted-text">{{ employee.expireAt ? `到期：${fmtSec(employee.expireAt)}` : '长期雇佣' }}</div>
@@ -1237,13 +2153,32 @@ function markImageFailed(key: string) {
             </div>
             <div class="rest-card">
               <h3 class="rest-card__title">我的兼职 <small>好友也可来店打工</small></h3>
-              <div v-if="state.employ.selfJob" class="info-list">
-                <div><span>工作餐厅</span><b>{{ state.employ.selfJob.shopName || '—' }}</b></div>
-                <div><span>职位</span><b>{{ state.employ.selfJob.roleName }}</b></div>
-                <div><span>今日特长</span><b>{{ state.employ.selfJob.specialty || '—' }}</b></div>
-                <div><span>开始时间</span><b>{{ fmtSec(state.employ.selfJob.dayStart) }}</b></div>
-                <div><span>结束时间</span><b>{{ fmtSec(state.employ.selfJob.dayEnd) }}</b></div>
-                <div><span>预计 / 实际工资</span><b>{{ fmt(state.employ.selfJob.expectWage) }} / {{ fmt(state.employ.selfJob.actualWage) }}</b></div>
+              <div v-if="state.employ.selfJob" class="self-job">
+                <div class="self-job__head">
+                  <img v-if="state.employ.selfJob.avatar && !avatarFailed('self-job')" class="employee-avatar employee-avatar--img" :src="state.employ.selfJob.avatar" :alt="state.employ.selfJob.name" @error="markAvatarFailed('self-job')">
+                  <div v-else class="employee-avatar">{{ avatarInitial(state.employ.selfJob.name) }}</div>
+                  <div class="min-w-0">
+                    <b>雇主：{{ state.employ.selfJob.name || '—' }}</b>
+                    <div class="rest-muted-text">{{ state.employ.selfJob.shopName || '—' }} · {{ state.employ.selfJob.roleName }}</div>
+                  </div>
+                </div>
+                <div class="info-list">
+                  <div><span>工作餐厅</span><b>{{ state.employ.selfJob.shopName || '—' }}</b></div>
+                  <div><span>职位</span><b>{{ state.employ.selfJob.roleName }}</b></div>
+                  <div><span>今日特长</span><b>{{ state.employ.selfJob.specialty || '—' }}</b></div>
+                  <div><span>开始时间</span><b>{{ fmtSec(state.employ.selfJob.dayStart) }}</b></div>
+                  <div><span>结束时间</span><b>{{ fmtSec(state.employ.selfJob.dayEnd) }}</b></div>
+                  <div><span>预计 / 实际工资</span><b>{{ fmt(state.employ.selfJob.expectWage) }} / {{ fmt(state.employ.selfJob.actualWage) }}</b></div>
+                </div>
+                <div class="rest-actions">
+                  <BaseButton size="sm" variant="secondary" :loading="busy" @click="previewResign(state.employ.selfJob)">辞职</BaseButton>
+                  <BaseButton size="sm" variant="primary" :loading="busy" @click="startTrustCheck(state.employ.selfJob)">互动</BaseButton>
+                  <select v-model.number="trustOption" class="trust-option" aria-label="互动选项">
+                    <option :value="1">互动方式 1</option>
+                    <option :value="2">互动方式 2</option>
+                    <option :value="3">互动方式 3</option>
+                  </select>
+                </div>
               </div>
               <div v-else class="rest-empty">暂无兼职信息，可在好友的餐厅求职</div>
               <div v-if="state.employ.todayBuffs?.length" class="rest-muted-text">今日求职特长：{{ state.employ.todayBuffs.map((b: any) => b.name).join('、') }}</div>
@@ -1255,14 +2190,15 @@ function markImageFailed(key: string) {
           <section class="rest-card">
             <div class="rest-card__head">
               <h3 class="rest-card__title">人才市场 <small>{{ state.candidates.length }} 位候选</small></h3>
-              <span class="rest-tag">好友候选需在游戏内雇佣</span>
+              <span class="rest-tag">官方 GetStaffCandidates · 好友候选需在游戏内雇佣</span>
             </div>
             <div v-if="state.candidateError" class="rest-inline-error">人才市场读取失败：{{ state.candidateError }}</div>
             <div v-else-if="!state.candidates.length" class="rest-empty">暂无可雇佣候选</div>
             <div class="candidate-grid">
               <div v-for="candidate in state.candidates" :key="`${candidate.type}:${candidate.staffCfgId}:${candidate.person?.uid || candidate.name}`" class="candidate-card">
                 <div class="candidate-card__info">
-                  <div class="employee-avatar employee-avatar--candidate">{{ String(candidate.name || '候').slice(0, 1) }}</div>
+                  <img v-if="candidate.avatar && !avatarFailed(`candidate-${candidate.type}:${candidate.staffCfgId}:${candidate.person?.uid || candidate.name}`)" class="employee-avatar employee-avatar--img employee-avatar--candidate" :src="candidate.avatar" :alt="candidate.name" @error="markAvatarFailed(`candidate-${candidate.type}:${candidate.staffCfgId}:${candidate.person?.uid || candidate.name}`)">
+                  <div v-else class="employee-avatar employee-avatar--candidate">{{ avatarInitial(candidate.name) }}</div>
                   <div>
                     <div class="candidate-card__head">
                       <b>{{ candidate.name }}</b>
@@ -1275,12 +2211,12 @@ function markImageFailed(key: string) {
                   </div>
                 </div>
                 <div v-if="candidate.hireable" class="candidate-card__hire">
-                  <select :value="hireRoles[candidate.staffCfgId] ?? candidate.workingJob ?? 2" @change="hireRoles[candidate.staffCfgId] = Number(($event.target as HTMLSelectElement).value)">
+                  <select :value="hireRoles[candidateRoleKey(candidate)] ?? defaultCandidateRole(candidate)" @change="hireRoles[candidateRoleKey(candidate)] = Number(($event.target as HTMLSelectElement).value)">
                     <option :value="1">厨师</option>
                     <option :value="2">服务员</option>
                     <option :value="3">安保</option>
                   </select>
-                  <BaseButton variant="secondary" size="sm" v-for="option in candidate.options" :key="option.optionId" :loading="busy" @click="hire(candidate, option)">{{ option.durationName }} · {{ fmt(option.wage) }} 金币</BaseButton>
+                  <BaseButton v-for="option in candidate.options" :key="option.optionId" size="sm" variant="secondary" :loading="busy" @click="hire(candidate, option)">{{ option.durationName }} · {{ fmt(option.wage) }} 金币</BaseButton>
                 </div>
                 <span v-else class="rest-tag rest-tag--muted">{{ candidate.stateName }} · 暂不可雇佣</span>
               </div>
@@ -1292,7 +2228,8 @@ function markImageFailed(key: string) {
             <div v-if="!state.employ.records?.length" class="rest-empty">暂无雇佣记录</div>
             <div v-for="record in state.employ.records || []" :key="record.employmentId" class="rest-row">
               <div class="rest-row__dish">
-                <div class="employee-avatar">{{ String(record.name || '员').slice(0, 1) }}</div>
+                <img v-if="record.avatar && !avatarFailed(`record-${record.employmentId}`)" class="employee-avatar employee-avatar--img" :src="record.avatar" :alt="record.name" @error="markAvatarFailed(`record-${record.employmentId}`)">
+                <div v-else class="employee-avatar">{{ avatarInitial(record.name) }}</div>
                 <div>
                   <b>{{ record.name }} · {{ record.roleName }}</b>
                   <div class="rest-muted-text">{{ fmtSec(record.startAt) }} ~ {{ fmtSec(record.endAt) }} · 工作 {{ fmt(record.workSec) }} 秒</div>
@@ -1301,6 +2238,11 @@ function markImageFailed(key: string) {
               <span class="rest-tag">员工所得 {{ fmt(record.employeeFinal) }} · 雇主返还 {{ fmt(record.employerRefund) }}</span>
             </div>
           </section>
+        </template>
+
+        <!-- 我的任务 -->
+        <template v-else-if="section === 'myTasks'">
+          <RestaurantTaskPanel @changed="reload" />
         </template>
 
         <!-- 好友 -->
@@ -1382,6 +2324,60 @@ function markImageFailed(key: string) {
         </template>
       </template>
 
+      <!-- 辞职预览弹层 -->
+      <div v-if="resignPreview" class="dish-modal" @click.self="resignPreview = null">
+        <div class="dish-modal__panel">
+          <div class="dish-modal__head">
+            <h3>确认辞职</h3>
+            <button type="button" class="link-btn" @click="resignPreview = null">关闭</button>
+          </div>
+          <p class="rest-muted-text">辞去「{{ resignPreview.shopName || '当前兼职' }}」的兼职，预计损失 {{ fmt(resignPreview.lostWage) }} 工资，并结算已有工资。</p>
+          <div class="rest-actions">
+            <BaseButton size="sm" variant="secondary" @click="resignPreview = null">取消</BaseButton>
+            <BaseButton size="sm" variant="danger" :loading="busy" @click="confirmResign">确认辞职</BaseButton>
+          </div>
+        </div>
+      </div>
+
+      <!-- 互动（信任检查）面板 -->
+      <div v-if="trustCheck" class="dish-modal" @click.self="trustCheck = null">
+        <div class="dish-modal__panel">
+          <div class="dish-modal__head">
+            <h3>员工互动</h3>
+            <button type="button" class="link-btn" @click="trustCheck = null">关闭</button>
+          </div>
+          <p class="rest-muted-text">「{{ trustCheck.shopName || '当前兼职' }}」· 互动 #{{ trustCheck.checkId }} · 截止 {{ fmtSec(trustCheck.deadlineAt) }}</p>
+          <div class="info-list info-list--compact">
+            <div><span>发起方选项</span><b>{{ trustCheck.senderOption || '—' }}</b></div>
+            <div><span>接收方选项</span><b>{{ trustCheck.receiverOption || '待回应' }}</b></div>
+            <div><span>下一步</span><b>{{ trustCheck.nextAction || '已完成' }}</b></div>
+          </div>
+          <div v-if="trustCheck.hasUnreadResult" class="rest-actions">
+            <BaseButton size="sm" variant="secondary" :loading="busy" @click="markTrustCheckViewed">标记结果已读</BaseButton>
+          </div>
+          <div v-else class="rest-actions">
+            <BaseButton v-for="opt in [1, 2, 3]" :key="`decide-${opt}`" size="sm" variant="primary" :loading="busy" @click="decideTrustCheck(opt)">选择 {{ opt }}</BaseButton>
+          </div>
+        </div>
+      </div>
+
+      <!-- 编辑餐厅名弹层 -->
+      <div v-if="showRename" class="dish-modal" @click.self="showRename = false">
+        <div class="dish-modal__panel">
+          <div class="dish-modal__head">
+            <h3>编辑餐厅名</h3>
+            <button type="button" class="link-btn" @click="showRename = false">关闭</button>
+          </div>
+          <p class="rest-muted-text">使用官方 RenameRestaurant 接口保存，名称最多 20 个字。</p>
+          <input v-model="renameInput" class="rename-input" type="text" maxlength="20" placeholder="请输入餐厅名称" @keyup.enter="submitRename">
+          <div v-if="renameError" class="rest-inline-error">{{ renameError }}</div>
+          <div class="rest-actions">
+            <BaseButton size="sm" variant="secondary" @click="showRename = false">取消</BaseButton>
+            <BaseButton size="sm" variant="primary" :loading="busy" @click="submitRename">保存名称</BaseButton>
+          </div>
+        </div>
+      </div>
+
       <!-- 菜品详情弹层 -->
       <div v-if="detailDish" class="dish-modal" @click.self="detailDish = null">
         <div class="dish-modal__panel">
@@ -1424,9 +2420,24 @@ function markImageFailed(key: string) {
 <style scoped>
 .restaurant-page {
   --rest-ink: #3d2a1b;
+  --rest-card-soft: #fffaf2;
+  --rest-card-muted: #f7f0e5;
+  --rest-soft: #fbf5ea;
+  --rest-input: #ffffff;
+  --rest-line-strong: #f1dfcb;
+  --rest-line-accent: #e3b887;
+  --rest-track: #efe4d3;
+  --rest-alert-bg: #f5efe5;
+  --rest-ok-bg: #edf8ef;
+  --rest-warn-bg: #fde8e4;
+  --rest-accent-ink: #b35d1f;
+  --rest-danger-ink: #b42318;
+  --rest-green-text: #6d8f2d;
+  --rest-icon-a: #fff2d8;
+  --rest-icon-b: #ffe0b5;
   --rest-muted: #8a725f;
   --rest-orange: #d97932;
-  --rest-orange-soft: #fff1df;
+  --rest-orange-soft: #fff1dc;
   --rest-green: #3f8f5b;
   --rest-card: #fffdf7;
   --rest-line: rgba(119, 82, 45, 0.12);
@@ -1461,25 +2472,24 @@ function markImageFailed(key: string) {
 .rest-muted { color: var(--rest-muted); }
 .rest-badge, .rest-tag {
   display: inline-flex; align-items: center; width: fit-content; padding: 2px 8px; border-radius: 999px;
-  background: var(--rest-orange-soft); color: #b35d1f; font-size: 12px; line-height: 1.5; white-space: nowrap;
+  background: var(--rest-orange-soft); color: var(--rest-accent-ink); font-size: 12px; line-height: 1.5; white-space: nowrap;
 }
-.rest-tag--warn { background: #fde8e4; color: #b42318; }
-.rest-tag--muted { background: #f0ebe3; color: var(--rest-muted); }
+.rest-tag--warn { background: var(--rest-warn-bg); color: var(--rest-danger-ink); }
+.rest-tag--muted { background: var(--rest-track); color: var(--rest-muted); }
 .rest-card__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .rest-card__title { margin: 0; font-size: 16px; font-weight: 700; }
 .rest-card__title small { margin-left: 6px; color: var(--rest-muted); font-size: 12px; font-weight: 400; }
-.rest-card__title--sub { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--rest-line); }
 .rest-subtitle { margin: 4px 0 0; font-size: 14px; }
 .rest-actions, .slot-card__restock, .slot-card__replace, .candidate-card__hire { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rest-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid rgba(119, 82, 45, 0.08); }
+.rest-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--rest-line); }
 .rest-row:first-of-type { border-top: 0; }
 .rest-row b { margin-right: 8px; }
 .rest-row__dish { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .rest-empty { padding: 16px 0; color: var(--rest-muted); font-size: 13px; text-align: center; }
-.rest-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 12px; background: #f5efe5; color: var(--rest-muted); font-size: 13px; }
+.rest-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--rest-alert-bg); color: var(--rest-muted); font-size: 13px; }
 .rest-alert--error, .rest-error { border-color: rgba(220, 38, 38, 0.25); }
-.rest-alert--error, .rest-inline-error, .rest-error__title { color: #b42318; }
-.rest-alert--ok { background: #edf8ef; color: var(--rest-green); }
+.rest-alert--error, .rest-inline-error, .rest-error__title { color: var(--rest-danger-ink); }
+.rest-alert--ok { background: var(--rest-ok-bg); color: var(--rest-green); }
 .rest-error { gap: 10px; }
 .rest-error__text, .rest-inline-error { font-size: 13px; }
 .rest-loading-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rest-orange); animation: restPulse 1s infinite ease-in-out; }
@@ -1487,14 +2497,14 @@ function markImageFailed(key: string) {
 
 .decor-progress { display: flex; flex-direction: column; gap: 4px; }
 .decor-progress__head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
-.decor-progress__bar, .slot-card__bar, .warehouse-bar { height: 8px; overflow: hidden; border-radius: 999px; background: #efe4d3; }
+.decor-progress__bar, .slot-card__bar, .warehouse-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--rest-track); }
 .decor-progress__bar > div, .slot-card__bar > div, .warehouse-bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #f1a04d, #d97932); transition: width 0.4s ease; }
 .stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.stat-grid > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; background: #fbf5ea; }
+.stat-grid > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; background: var(--rest-soft); }
 .stat-grid span { color: var(--rest-muted); font-size: 12px; }
 .stat-grid b { font-size: 17px; }
 
-.dish-icon { width: 52px; height: 52px; flex: 0 0 auto; border-radius: 14px; background: #fff7ea; object-fit: contain; border: 1px solid rgba(169, 112, 57, 0.12); }
+.dish-icon { width: 52px; height: 52px; flex: 0 0 auto; border-radius: 14px; background: var(--rest-soft); object-fit: contain; border: 1px solid rgba(169, 112, 57, 0.12); }
 .dish-icon--sm { width: 42px; height: 42px; border-radius: 12px; }
 .dish-icon--lg { width: 72px; height: 72px; border-radius: 18px; }
 .dish-icon--empty { display: grid; place-items: center; color: var(--rest-muted); font-size: 22px; border-style: dashed; }
@@ -1505,12 +2515,175 @@ function markImageFailed(key: string) {
 .study-banner__actions { display: flex; gap: 6px; }
 
 .task-list { display: flex; flex-direction: column; gap: 8px; }
-.task-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 14px; background: #fbf6ec; }
+.task-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 14px; background: var(--rest-soft); }
 .task-row__main { flex: 1 1 220px; display: flex; flex-direction: column; gap: 5px; }
 .task-row__progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rest-muted); }
 .task-row__progress .decor-progress__bar { flex: 1 1 120px; }
 .task-row__rewards { display: flex; flex-wrap: wrap; gap: 6px; }
-.reward-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; background: #fff; color: var(--rest-muted); font-size: 12px; }
+.overview-ops {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.overview-ops__side { display: flex; min-width: 0; flex-direction: column; gap: 14px; }
+@media (min-width: 1024px) {
+  .overview-ops { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); }
+  /* 日志不参与撑高：行高由右列三张卡片决定，日志在这个高度内滚动。 */
+  .overview-ops__log-body { max-height: none; flex: 1 1 0; }
+}
+.career-section { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.career-section__title { margin: 0; font-size: 13px; font-weight: 700; color: var(--rest-muted); }
+/* 概览双进度条：餐厅等级 + 装修评分，及概览卡片美化 */
+.ov-account--rest {
+  background: linear-gradient(155deg, var(--rest-card) 0%, var(--rest-card-soft) 100%);
+  border-color: color-mix(in srgb, var(--rest-orange) 22%, var(--rest-line));
+}
+.ov-level--rest {
+  background: var(--rest-orange-soft);
+  color: var(--rest-accent-ink);
+}
+.ov-presence__pill {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  background: var(--rest-soft); border: 1px solid var(--rest-line); color: var(--rest-ink); font-size: 11px; font-weight: 600;
+}
+.ov-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ov-card__title { display: inline-flex; align-items: center; gap: 6px; }
+.ov-card__hint { font-size: 11px; color: var(--rest-muted); }
+.ov-exp-stack { display: flex; flex-direction: column; gap: 10px; }
+.ov-exp__title { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--rest-ink); }
+.ov-exp__icon { width: 15px; height: 15px; object-fit: contain; }
+.ov-exp__bar--level { background: linear-gradient(90deg, #f3b24c, #d97932); }
+.ov-exp__bar--decor { background: linear-gradient(90deg, #5c9fd0, #3f8f5b); }
+.ov-exp__bar--pending {
+  opacity: 0.45;
+  background: repeating-linear-gradient(-45deg, rgba(217, 121, 50, 0.55) 0 8px, rgba(243, 178, 76, 0.25) 8px 16px);
+}
+.ov-forecast-strip {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 8px 10px; border-radius: 12px;
+  background: var(--rest-soft); border: 1px solid var(--rest-line);
+}
+.ov-forecast-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--rest-input); border: 1px solid var(--rest-line);
+  color: var(--rest-ink); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.ov-forecast-chip img { width: 14px; height: 14px; object-fit: contain; }
+.ov-forecast-chip--muted { color: var(--rest-muted); font-weight: 500; }
+.ov-card--currency .currency-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; flex: 1; }
+.ov-card--currency .currency-row { padding: 11px 12px; border-radius: 14px; transition: transform 0.15s ease, border-color 0.15s ease; }
+.ov-card--currency .currency-row:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--rest-orange) 40%, var(--rest-line)); }
+.currency-row__badge {
+  display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center;
+  border-radius: 11px; background: rgba(241, 160, 77, 0.16);
+}
+.currency-row--1034 .currency-row__badge { background: rgba(234, 179, 8, 0.16); }
+.currency-row--1036 .currency-row__badge { background: rgba(47, 143, 91, 0.16); }
+.currency-row--1004 .currency-row__badge { background: rgba(59, 130, 246, 0.15); }
+.currency-row--1035 .currency-row__badge { background: rgba(124, 58, 237, 0.15); }
+.ov-tile--rich {
+  --tile-accent: #d97932;
+  --tile-tint: rgba(217, 121, 50, 0.14);
+  border: 1px solid var(--rest-line);
+  background: linear-gradient(150deg, var(--rest-card), var(--rest-soft));
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.ov-tile--rich:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--tile-accent) 38%, var(--rest-line)); }
+.ov-tile--amber { --tile-accent: #d97932; --tile-tint: rgba(241, 160, 77, 0.18); }
+.ov-tile--sky { --tile-accent: #3b82f6; --tile-tint: rgba(59, 130, 246, 0.15); }
+.ov-tile--orange { --tile-accent: #ea580c; --tile-tint: rgba(234, 88, 12, 0.15); }
+.ov-tile--emerald { --tile-accent: #2f8f5b; --tile-tint: rgba(47, 143, 91, 0.16); }
+.ov-tile--teal { --tile-accent: #0d9488; --tile-tint: rgba(13, 148, 136, 0.15); }
+.ov-tile--violet { --tile-accent: #7c3aed; --tile-tint: rgba(124, 58, 237, 0.15); }
+.ov-tile__badge {
+  display: inline-grid; width: 22px; height: 22px; place-items: center;
+  border-radius: 7px; background: var(--tile-tint); color: var(--tile-accent); font-size: 13px;
+}
+.ov-auto-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 8px 11px; border-radius: 12px;
+  background: var(--rest-soft); border: 1px solid var(--rest-line);
+  font-size: 12px; color: var(--rest-muted);
+}
+.ov-auto-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 9px; border-radius: 999px; font-weight: 600;
+}
+.ov-auto-pill__dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ov-auto-pill--on { background: var(--rest-ok-bg); color: var(--rest-green); }
+.ov-auto-pill--off { background: var(--rest-track); color: var(--rest-muted); }
+.ov-auto-budget b { color: var(--rest-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rest-empty--icon { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 10px; }
+.rest-empty--icon > span:first-child { font-size: 24px; opacity: 0.7; }
+.ov-todo-card .rest-todo:not(.rest-todo--zero) { border-color: color-mix(in srgb, var(--rest-orange) 42%, var(--rest-line)); background: linear-gradient(145deg, var(--rest-card-soft), var(--rest-orange-soft)); }
+/* 餐厅生涯 8 项可视化统计卡片 */
+.career-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 1024px) {
+  .career-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.career-stat {
+  --stat-accent: #d97932;
+  --stat-tint: rgba(217, 121, 50, 0.12);
+  display: flex; align-items: center; gap: 11px; min-width: 0; padding: 12px 13px;
+  border: 1px solid var(--rest-line); border-radius: 15px;
+  background: linear-gradient(145deg, var(--rest-card), var(--rest-soft));
+  box-shadow: 0 3px 10px rgba(105, 68, 32, 0.05);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.career-stat:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--stat-accent) 42%, var(--rest-line)); }
+.career-stat--amber { --stat-accent: #d97932; --stat-tint: rgba(241, 160, 77, 0.18); }
+.career-stat--sky { --stat-accent: #3b82f6; --stat-tint: rgba(59, 130, 246, 0.15); }
+.career-stat--orange { --stat-accent: #ea580c; --stat-tint: rgba(234, 88, 12, 0.15); }
+.career-stat--emerald { --stat-accent: #2f8f5b; --stat-tint: rgba(47, 143, 91, 0.16); }
+.career-stat--gold { --stat-accent: #ca8a04; --stat-tint: rgba(234, 179, 8, 0.18); }
+.career-stat--teal { --stat-accent: #0d9488; --stat-tint: rgba(13, 148, 136, 0.15); }
+.career-stat--violet { --stat-accent: #7c3aed; --stat-tint: rgba(124, 58, 237, 0.15); }
+.career-stat--rose { --stat-accent: #e11d48; --stat-tint: rgba(225, 29, 72, 0.14); }
+.career-stat__icon {
+  display: grid; width: 42px; height: 42px; flex: 0 0 42px; place-items: center;
+  border-radius: 13px; background: var(--stat-tint); color: var(--stat-accent); font-size: 21px;
+}
+.career-stat__icon img { width: 28px; height: 28px; object-fit: contain; }
+.career-stat__body { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.career-stat__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.career-stat__label { color: var(--rest-muted); font-size: 12px; line-height: 1.3; white-space: nowrap; }
+.career-stat__value {
+  overflow: hidden; color: var(--rest-ink); font-size: 17px; font-weight: 750; line-height: 1.25;
+  font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap;
+}
+.career-stat__value small { font-size: 12px; font-weight: 600; color: var(--rest-muted); }
+.career-stat__sub { overflow: hidden; color: var(--rest-muted); font-size: 11px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.career-rename-btn {
+  display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--rest-orange) 45%, transparent); border-radius: 999px;
+  background: var(--rest-orange-soft); color: var(--rest-accent-ink); font-size: 11px; font-weight: 600;
+  cursor: pointer; transition: filter 0.15s ease;
+}
+.career-rename-btn:hover { filter: brightness(0.96); }
+.career-progress { padding: 10px 12px; border: 1px solid var(--rest-line); border-radius: 13px; background: var(--rest-soft); }
+.rename-input, .rst-select, .trust-option {
+  height: 34px; padding: 0 10px; border: 1px solid var(--rest-line-strong); border-radius: 10px;
+  background: var(--rest-input); color: var(--rest-ink); font-size: 13px;
+}
+.skin-selection-tip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px dashed var(--rest-line-accent); border-radius: 14px; background: var(--rest-soft);
+}
+.self-job { display: flex; flex-direction: column; gap: 10px; }
+.self-job__head { display: flex; align-items: center; gap: 10px; }
+.employee-avatar--img { object-fit: cover; }
+/* 热销菜品：小图 + 名称 + 售出数的紧凑卡片，按容器宽度自动多列。 */
+.career-dish-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.career-dish {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr); grid-template-rows: auto auto; align-items: center;
+  column-gap: 8px; padding: 6px 8px; border: 1px solid var(--rest-line); border-radius: 10px; background: var(--rest-card);
+}
+.career-dish img { width: 40px; height: 40px; grid-row: 1 / 3; object-fit: contain; }
+.career-dish__name { overflow: hidden; font-size: 13px; white-space: nowrap; text-overflow: ellipsis; }
+.career-dish b { font-size: 12px; color: var(--rest-orange); }
+.reward-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; background: var(--rest-input); color: var(--rest-muted); font-size: 12px; }
 .reward-chip img { width: 18px; height: 18px; object-fit: contain; }
 
 .create-card { max-width: 640px; gap: 14px; }
@@ -1518,55 +2691,78 @@ function markImageFailed(key: string) {
 .create-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .create-form label, .placement-form label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--rest-muted); }
 .create-form input, .create-form select, .placement-form input, .slot-card input, .slot-card select, .candidate-card select {
-  height: 34px; padding: 0 10px; border: 1px solid var(--rest-line); border-radius: 10px; background: #fff; color: var(--rest-ink);
+  height: 34px; padding: 0 10px; border: 1px solid var(--rest-line); border-radius: 10px; background: var(--rest-input); color: var(--rest-ink);
 }
 .info-list { display: flex; flex-direction: column; gap: 8px; }
 .info-list > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 .info-list span { color: var(--rest-muted); }
 .info-list--compact { gap: 5px; }
-.decor-number { font-size: 34px; font-weight: 750; color: #b35d1f; line-height: 1.1; }
+.decor-number { font-size: 34px; font-weight: 750; color: var(--rest-accent-ink); line-height: 1.1; }
 .warehouse-bar { height: 6px; }
 .warehouse-grid, .layout-grid, .build-grid, .recipe-grid, .slot-grid, .candidate-grid, .friend-grid, .study-candidate-grid { display: grid; gap: 10px; }
 .warehouse-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
-.warehouse-item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 14px; background: #fbf5ea; text-align: center; }
+.warehouse-item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 14px; background: var(--rest-soft); text-align: center; }
 .warehouse-item img { width: 42px; height: 42px; object-fit: contain; }
-.warehouse-item__fallback { width: 42px; height: 42px; display: grid; place-items: center; font-size: 24px; }
+.warehouse-item__fallback { width: 46px; height: 46px; flex: 0 0 46px; display: grid; place-items: center; border-radius: 12px; background: var(--rest-input); border: 1px solid var(--rest-line); font-size: 24px; }
 .warehouse-item b { font-size: 12px; font-weight: 600; }
 .warehouse-item span { color: var(--rest-muted); font-size: 12px; }
+.warehouse-grid--detail { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.warehouse-item--detail {
+  align-items: stretch; gap: 8px; padding: 12px; border: 1px solid var(--rest-line);
+  background: var(--rest-card-soft); text-align: left;
+}
+.warehouse-item--detail .warehouse-item__top { display: flex; align-items: center; gap: 10px; }
+.warehouse-item--detail .warehouse-item__top img { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 12px; background: var(--rest-input); padding: 3px; object-fit: contain; border: 1px solid var(--rest-line); }
+.warehouse-item--detail .warehouse-item__info { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.warehouse-item--detail .warehouse-item__info b { font-size: 14px; font-weight: 700; color: var(--rest-ink); }
+.warehouse-item--detail .warehouse-item__count { font-size: 12px; font-weight: 600; color: var(--rest-accent-ink); font-variant-numeric: tabular-nums; }
+.warehouse-item--detail .warehouse-item__desc, .warehouse-item--detail .warehouse-item__effect { margin: 0; font-size: 12px; line-height: 1.45; color: var(--rest-muted); }
+.warehouse-item--detail .warehouse-item__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 6px; border-top: 1px dashed var(--rest-line); }
 
 .layout-grid { grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); }
-.layout-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px; border-radius: 12px; background: #fbf5ea; font-size: 11px; color: var(--rest-muted); }
+.layout-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px; border-radius: 12px; background: var(--rest-soft); font-size: 11px; color: var(--rest-muted); }
 .layout-item img { width: 42px; height: 42px; object-fit: contain; }
 .layout-item__fallback { width: 42px; height: 42px; display: grid; place-items: center; font-size: 22px; }
 
 .filter-bar, .cuisine-bar { display: flex; gap: 7px; flex-wrap: wrap; }
 .filter-chip, .cuisine-chip, .kind-btn {
   display: inline-flex; align-items: center; gap: 4px; padding: 5px 12px; border: 1px solid var(--rest-line);
-  border-radius: 999px; background: #fff; color: var(--rest-ink); font-size: 13px; cursor: pointer;
+  border-radius: 999px; background: var(--rest-input); color: var(--rest-ink); font-size: 13px; cursor: pointer;
 }
 .filter-chip small { color: var(--rest-muted); font-size: 11px; }
-.filter-chip--active, .cuisine-chip--active, .kind-btn--active { border-color: #e29a55; background: var(--rest-orange-soft); color: #b35d1f; font-weight: 600; }
+.filter-chip--active, .cuisine-chip--active, .kind-btn--active { border-color: #e29a55; background: var(--rest-orange-soft); color: var(--rest-accent-ink); font-weight: 600; }
 .kind-switch { display: flex; gap: 6px; }
 .kind-btn img { width: 18px; height: 18px; object-fit: contain; }
 
 .build-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
-.build-item { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fffaf2; }
+.build-item { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--rest-line); border-radius: 14px; background: var(--rest-card-soft); }
 .build-item--selected { border-color: #e29a55; box-shadow: 0 0 0 2px rgba(226, 154, 85, 0.2); }
 .build-item--locked { opacity: 0.55; }
-.build-item__icon { width: 52px; height: 52px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 12px; background: #fff; overflow: hidden; }
+.build-item__icon { position: relative; width: 52px; height: 52px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 12px; background: var(--rest-input); overflow: hidden; }
 .build-item__icon img { width: 48px; height: 48px; object-fit: contain; }
+.build-item__theme {
+  position: absolute; left: 2px; right: 2px; bottom: 2px; padding: 0 4px; border-radius: 6px;
+  background: rgba(179, 93, 31, 0.88); color: #fff; font-size: 9px; font-weight: 700; line-height: 14px; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .build-item__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .build-item__body b { font-size: 13px; }
 .build-item__body small { color: var(--rest-muted); font-weight: 400; }
-.placement-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 14px; border-radius: 16px; background: #fbf3e6; border: 1px dashed #e3b887; }
+.placement-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 14px; border-radius: 16px; background: var(--rest-soft); border: 1px dashed var(--rest-line-accent); }
 .placement-panel__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .placement-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
-.preview-box { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: #fff; font-size: 13px; }
-.link-btn { border: 0; background: transparent; color: #b35d1f; font-size: 13px; cursor: pointer; padding: 0; }
+.preview-box { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: var(--rest-input); font-size: 13px; }
+.link-btn { border: 0; background: transparent; color: var(--rest-accent-ink); font-size: 13px; cursor: pointer; padding: 0; }
 .link-btn:hover { text-decoration: underline; }
 
+.slot-groups { display: flex; flex-direction: column; gap: 18px; }
+.slot-group { display: flex; flex-direction: column; gap: 9px; }
+.slot-group + .slot-group { padding-top: 16px; border-top: 1px dashed var(--rest-line); }
+.slot-group__head { display: flex; align-items: baseline; gap: 8px; }
+.slot-group__head h4 { margin: 0; color: var(--rest-ink); font-size: 14px; font-weight: 700; }
+.slot-group__head span { color: var(--rest-muted); font-size: 12px; }
 .slot-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.slot-card { display: flex; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fffaf2; }
+.slot-card { display: flex; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: var(--rest-card-soft); }
 .slot-card__head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .slot-card__dish { display: flex; align-items: center; gap: 10px; }
 .slot-card__dish b { display: block; }
@@ -1574,38 +2770,64 @@ function markImageFailed(key: string) {
 .slot-card input { width: 100px; height: 28px; font-size: 12px; }
 .slot-card select { flex: 1 1 130px; height: 28px; font-size: 12px; }
 
-.recipe-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); max-height: 640px; overflow: auto; padding-right: 4px; }
-.recipe-card { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fffaf2; }
-.recipe-card--locked { opacity: 0.72; }
-.recipe-card__top { display: flex; align-items: center; gap: 8px; }
-.recipe-card__img { width: 54px; height: 54px; flex: 0 0 auto; border-radius: 12px; background: #fff; object-fit: contain; }
-.recipe-card__meta { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--rest-muted); font-size: 11px; }
-.recipe-card__foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 24px; }
+.recipe-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); max-height: 640px; overflow: auto; padding-right: 4px; }
+.recipe-card { display: flex; flex-direction: column; gap: 8px; padding: 11px; border: 1px solid var(--rest-line); border-radius: 15px; background: linear-gradient(180deg, var(--rest-card), var(--rest-soft)); box-shadow: 0 2px 8px rgba(119, 82, 45, 0.05); }
+.recipe-card--locked { opacity: 0.72; background: var(--rest-card-muted); }
+.recipe-card__top { display: flex; align-items: flex-start; gap: 10px; }
+.recipe-card__thumb { position: relative; display: grid; width: 58px; height: 58px; flex: 0 0 58px; place-items: center; overflow: hidden; border: 1px solid rgba(226, 154, 85, 0.25); border-radius: 14px; background: var(--rest-input); }
+.recipe-card__img { width: 52px; height: 52px; flex: 0 0 auto; object-fit: contain; }
+.recipe-card--locked .recipe-card__img { filter: grayscale(0.35); }
+.recipe-card__lock { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(74, 46, 20, 0.36); color: #fff; font-size: 22px; }
+.recipe-card__info { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.recipe-card__name-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.recipe-card__name-row b { overflow: hidden; color: var(--rest-ink); font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.recipe-level-chip { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--rest-orange-soft); color: var(--rest-accent-ink); font-size: 11px; font-weight: 600; }
+.recipe-card__sub { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.recipe-card__benefits { display: flex; gap: 8px; color: var(--rest-muted); font-size: 11px; }
+.recipe-card__benefits b { color: var(--rest-ink); font-weight: 600; }
+.recipe-card__foot { display: flex; align-items: center; gap: 7px; min-height: 30px; padding-top: 7px; border-top: 1px dashed var(--rest-line); }
+.recipe-card__slot-hint { min-width: 0; margin-right: auto; overflow: hidden; color: var(--rest-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.recipe-state-pill { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.recipe-state-pill--locked { background: var(--rest-track); color: var(--rest-muted); }
+.recipe-state-pill--full { background: var(--rest-track); color: var(--rest-muted); }
+.recipe-state-pill--warn { background: var(--rest-warn-bg); color: var(--rest-danger-ink); }
+.recipe-action-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; height: 29px; padding: 0 14px; border: 0; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 6px rgba(90, 50, 20, 0.14); transition: filter 0.15s ease, transform 0.15s ease; }
+.recipe-action-btn:hover:not(:disabled) { filter: brightness(1.04); transform: translateY(-1px); }
+.recipe-action-btn:disabled { opacity: 0.6; cursor: default; }
+.recipe-action-btn--restock, .recipe-action-btn--place { background: linear-gradient(180deg, #f6b34f, #e08332); }
+.recipe-action-btn--replace { background: linear-gradient(180deg, #9ccf42, #72a92c); }
+.recipe-proficiency { display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; }
+.recipe-proficiency__bar { height: 10px; flex: 1; overflow: hidden; border-radius: 999px; background: var(--rest-track); }
+.recipe-proficiency__bar > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #b5dc4e, #7db631); transition: width 0.3s ease; }
+.recipe-proficiency__text { flex: none; color: var(--rest-green-text); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.recipe-card__detail-link { flex: none; padding: 0; border: 0; background: none; color: var(--rest-muted); font-size: 11px; cursor: pointer; text-decoration: underline; }
+.recipe-card__detail-link:hover { color: var(--rest-ink); }
 
 .rest-card--staff { background-image: linear-gradient(135deg, rgba(255, 253, 247, 0.96), rgba(255, 245, 229, 0.9)), url('/restaurant-assets/ui/bg-staff.png'); background-size: cover; background-position: center; }
-.employee-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid rgba(119, 82, 45, 0.08); }
+.employee-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--rest-line); }
 .employee-row:first-of-type { border-top: 0; }
+.employee-role-select { height: 26px; padding: 0 6px; border: 1px solid var(--rest-line-strong); border-radius: 8px; background: var(--rest-input); color: var(--rest-ink); font-size: 12px; font-weight: 600; }
 .employee-avatar { width: 38px; height: 38px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(145deg, #f8c47b, #d97932); color: #fff; font-weight: 700; }
 .employee-avatar--candidate { background: linear-gradient(145deg, #8fc89f, #3f8f5b); }
 .employee-row__body { flex: 1 1 auto; min-width: 0; }
 .candidate-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
-.candidate-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fffaf2; }
+.candidate-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: var(--rest-card-soft); }
 .candidate-card__info { display: flex; gap: 10px; align-items: flex-start; }
 .candidate-card__head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 .friend-hero { flex-direction: row; align-items: center; justify-content: space-between; background-image: linear-gradient(100deg, rgba(255, 247, 237, 0.9), rgba(255, 226, 198, 0.86)), url('/restaurant-assets/ui/bg-friend.png'); background-size: cover; }
 .friend-hero__icon { width: 38px; height: 38px; object-fit: contain; }
-.visit-card { border-color: #e3b887; background: #fffaf2; }
+.visit-card { border-color: var(--rest-line-accent); background: var(--rest-card-soft); }
 .visit-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
-.visit-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 12px; background: #fff; font-size: 12px; color: var(--rest-muted); }
+.visit-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 12px; background: var(--rest-input); font-size: 12px; color: var(--rest-muted); }
 .visit-stats b { color: var(--rest-ink); font-size: 13px; }
 .visit-menu { display: flex; flex-wrap: wrap; gap: 8px; }
-.visit-menu__item { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; border-radius: 999px; background: #fff; font-size: 12px; }
+.visit-menu__item { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; border-radius: 999px; background: var(--rest-input); font-size: 12px; }
 .study-candidate-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
-.study-candidate { display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 14px; background: #fff; border: 1px solid var(--rest-line); }
+.study-candidate { display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 14px; background: var(--rest-input); border: 1px solid var(--rest-line); }
 .study-candidate__body { flex: 1 1 auto; min-width: 0; }
 .friend-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.friend-card { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fffaf2; }
+.friend-card { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: var(--rest-card-soft); }
 .friend-card__avatar { width: 44px; height: 44px; flex: 0 0 auto; border-radius: 50%; object-fit: cover; }
 .friend-card__avatar--fallback { display: grid; place-items: center; background: linear-gradient(145deg, #f8c47b, #d97932); color: #fff; font-weight: 700; }
 .friend-card__body { flex: 1 1 110px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1621,51 +2843,192 @@ function markImageFailed(key: string) {
   .rest-grid--hero { grid-template-columns: 1fr; }
   .recipe-grid { max-height: 520px; }
 }
-.trial-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: #fff9ee; }
+.trial-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--rest-line); border-radius: 14px; background: var(--rest-soft); }
 .trial-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.rest-todo { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--rest-line, #f1dfcb); border-radius: 12px; background: #fff8ee; }
+.rest-todo { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--rest-line, var(--rest-line-strong)); border-radius: 12px; background: var(--rest-soft); }
 .rest-todo--zero { opacity: 0.55; }
 .rest-todo__head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .rest-todo__icon { font-size: 15px; }
-.rest-todo b { color: var(--rest-ink, #4b2e18); font-size: 18px; }
+.rest-todo b { color: var(--rest-ink, var(--rest-ink)); font-size: 18px; }
 .rest-actions--todo { margin-top: 10px; }
 .mall-balance { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
-.mall-balance__item { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid #f1dfcb; border-radius: 999px; background: #fff8ec; color: #6e4b2d; font-size: 12px; }
+.mall-balance__item { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--rest-line-strong); border-radius: 999px; background: var(--rest-soft); color: var(--rest-muted); font-size: 12px; }
 .mall-balance__item img { width: 18px; height: 18px; object-fit: contain; }
 .mall-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
-.mall-card { display: flex; gap: 12px; padding: 12px; border: 1px solid #f1dfcb; border-radius: 14px; background: #fffaf2; }
+.mall-card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--rest-line-strong); border-radius: 14px; background: var(--rest-card-soft); }
 .mall-card--disabled { opacity: 0.72; }
-.mall-card__icon { position: relative; width: 64px; height: 64px; flex: 0 0 auto; display: grid; place-items: center; overflow: hidden; border-radius: 14px; background: linear-gradient(145deg, #fff2d8, #ffe0b5); font-size: 28px; }
+.mall-card__icon { position: relative; width: 64px; height: 64px; flex: 0 0 auto; display: grid; place-items: center; overflow: hidden; border-radius: 14px; background: linear-gradient(145deg, var(--rest-icon-a), var(--rest-icon-b)); font-size: 28px; }
 .mall-card__icon img { width: 52px; height: 52px; object-fit: contain; }
 .mall-card__discount { position: absolute; left: 0; bottom: 0; width: 100%; padding: 1px 0; background: #e06b3c; color: #fff; font-size: 10px; font-style: normal; text-align: center; }
 .mall-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.mall-card__name { color: #4b2e18; font-size: 15px; }
+.mall-card__name { color: var(--rest-ink); font-size: 15px; }
 .mall-rewards { display: flex; flex-wrap: wrap; gap: 5px; }
 .mall-rewards .reward-chip img { width: 16px; height: 16px; margin-right: 2px; object-fit: contain; vertical-align: -3px; }
-.mall-card__meta { display: flex; flex-wrap: wrap; gap: 4px 8px; color: #8a6b50; font-size: 12px; }
+.mall-card__meta { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--rest-muted); font-size: 12px; }
 .mall-card__buy { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
-.mall-price { display: flex; align-items: center; gap: 4px; color: #4b2e18; font-size: 13px; }
+.mall-price { display: flex; align-items: center; gap: 4px; color: var(--rest-ink); font-size: 13px; }
 .mall-price img { width: 18px; height: 18px; object-fit: contain; }
-.mall-price del { color: #a78a70; font-size: 11px; }
+.mall-price del { color: var(--rest-muted); font-size: 11px; }
 .mall-buy-controls { display: flex; align-items: center; gap: 6px; }
-.mall-qty { width: 56px; height: 28px; padding: 0 6px; border: 1px solid #e6cfb4; border-radius: 8px; background: #fff; color: #4b2e18; font-size: 13px; text-align: center; }
-.ov-tile__emoji { font-size: 15px; line-height: 1; }
+.mall-qty { width: 56px; height: 28px; padding: 0 6px; border: 1px solid var(--rest-line-strong); border-radius: 8px; background: var(--rest-input); color: var(--rest-ink); font-size: 13px; text-align: center; }
+.ov-tile__img { width: 18px; height: 18px; flex: none; object-fit: contain; }
+.ov-tile__emoji { display: inline-flex; width: 18px; height: 18px; flex: none; align-items: center; justify-content: center; font-size: 15px; line-height: 1; }
 .activity-card { gap: 10px; }
-.activity-progress { height: 9px; overflow: hidden; border-radius: 999px; background: #f4e3cf; }
+.activity-progress { height: 9px; overflow: hidden; border-radius: 999px; background: var(--rest-track); }
 .activity-progress > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #f0a24a, #e07a3a); transition: width 0.3s ease; }
 .opening-tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.opening-tier { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px; border: 1px solid #f1dfcb; border-radius: 12px; background: #fff8ee; }
+.opening-tier { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px; border: 1px solid var(--rest-line-strong); border-radius: 12px; background: var(--rest-soft); }
 .opening-tier--ready { border-color: #f0a24a; box-shadow: 0 4px 12px rgba(224, 122, 58, 0.12); }
 .opening-tier--claimed { opacity: 0.68; }
 .opening-tier__icon { font-size: 18px; }
 .bp-tier-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
-.bp-tier { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid #f1dfcb; border-radius: 12px; background: #fffaf2; }
+.bp-tier { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--rest-line-strong); border-radius: 12px; background: var(--rest-card-soft); }
 .bp-tier--ready { border-color: #f0a24a; box-shadow: 0 4px 12px rgba(224, 122, 58, 0.12); }
 .bp-tier--claimed { opacity: 0.72; }
 .bp-tier__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .bp-tier__row { display: flex; align-items: flex-start; gap: 6px; }
-.bp-tier__label { flex: 0 0 auto; padding: 2px 6px; border-radius: 6px; background: #eaf6ee; color: #2b7a4b; font-size: 11px; }
-.bp-tier__label--paid { background: #fff0d9; color: #b06220; }
-.slot-card--locked { opacity: 0.78; background: #fffaf1; }
-.recipe-card__unlock--locked { color: #c05621; font-weight: 600; }
+.bp-tier__label { flex: 0 0 auto; padding: 2px 6px; border-radius: 6px; background: var(--rest-ok-bg); color: var(--rest-green); font-size: 11px; }
+.bp-tier__label--paid { background: var(--rest-orange-soft); color: var(--rest-accent-ink); }
+.slot-card--locked { opacity: 0.78; background: var(--rest-card-soft); }
+.recipe-card__unlock--locked { color: var(--rest-accent-ink); font-weight: 600; }
+
+/* 暗色模式：餐厅页所有 --rest-* 语义变量改用全局暗色表面与高对比文字。 */
+.dark .restaurant-page {
+  color-scheme: dark;
+  --rest-ink: #e8ecf3;
+  --rest-muted: #b4bdcb;
+  --rest-orange: #f2a65a;
+  --rest-orange-soft: rgba(242, 166, 90, 0.16);
+  --rest-green: #6fd08c;
+  --rest-card: #1c232e;
+  --rest-card-soft: #222a36;
+  --rest-card-muted: #252c37;
+  --rest-soft: #232b36;
+  --rest-input: #1a202a;
+  --rest-line: rgba(255, 255, 255, 0.09);
+  --rest-line-strong: rgba(255, 255, 255, 0.16);
+  --rest-line-accent: rgba(242, 166, 90, 0.42);
+  --rest-track: #333c49;
+  --rest-alert-bg: #2a303b;
+  --rest-ok-bg: rgba(74, 222, 128, 0.13);
+  --rest-warn-bg: rgba(248, 113, 113, 0.15);
+  --rest-accent-ink: #ffc07a;
+  --rest-danger-ink: #ff9b94;
+  --rest-green-text: #a6d86a;
+  --rest-icon-a: #3a2f24;
+  --rest-icon-b: #2b241c;
+}
+.dark .restaurant-page .rest-card { box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3); }
+.dark .restaurant-page .rest-hero {
+  background-image: linear-gradient(120deg, rgba(22, 27, 36, 0.93), rgba(38, 30, 24, 0.9)), url('/restaurant-assets/ui/bg-create.png');
+}
+.dark .restaurant-page .rest-card--staff {
+  background-image: linear-gradient(135deg, rgba(28, 35, 46, 0.95), rgba(36, 31, 27, 0.92)), url('/restaurant-assets/ui/bg-staff.png');
+}
+.dark .restaurant-page .friend-hero {
+  background-image: linear-gradient(100deg, rgba(28, 35, 46, 0.94), rgba(40, 32, 25, 0.9)), url('/restaurant-assets/ui/bg-friend.png');
+}
+.dark .restaurant-page .dish-modal { background: rgba(0, 0, 0, 0.55); }
+.dark .restaurant-page .recipe-card__lock { background: rgba(0, 0, 0, 0.48); }
+.dark .restaurant-page .study-banner { background: linear-gradient(110deg, #252b35, #2c2620); }
+</style>
+
+<style>
+/* 仅覆盖餐厅场景，避免共用概览样式影响农场和牧场。 */
+.dark .restaurant-page {
+  --rest-ink: var(--ui-ink);
+  --rest-muted: var(--ui-muted);
+  --rest-card: var(--ui-surface);
+  --rest-line: var(--ui-border);
+  --rest-orange: #ffc078;
+  --rest-orange-soft: color-mix(in srgb, #f59e42 14%, var(--ui-surface));
+  --rest-green: #7de6ad;
+  --rest-danger: #ffaaa0;
+  color-scheme: dark;
+}
+.dark .restaurant-page :is(.rest-card, .dish-modal__panel, .visit-card, .rest-hero, .friend-hero, .rest-card--staff) {
+  background: var(--rest-card);
+  border-color: var(--rest-line);
+  color: var(--rest-ink);
+  box-shadow: var(--ui-shadow-sm);
+}
+.dark .restaurant-page :is(
+  .currency-row, .rest-todo, .stat-grid > div, .task-row, .warehouse-item, .layout-item,
+  .build-item, .placement-panel, .preview-box, .slot-card, .recipe-card, .recipe-card__thumb,
+  .candidate-card, .visit-stats > div, .visit-menu__item, .study-candidate, .friend-card, .trial-box,
+  .mall-balance__item, .mall-card, .mall-card__icon, .opening-tier, .bp-tier, .rest-alert,
+  .filter-chip, .cuisine-chip, .kind-btn, .dish-icon, .build-item__icon, .career-stat, .career-progress,
+  .skin-selection-tip, .ov-tile--rich, .ov-forecast-strip, .ov-auto-strip, input, select, textarea
+) {
+  background: var(--ui-surface-soft);
+  border-color: var(--rest-line);
+  color: var(--rest-ink);
+}
+.dark .restaurant-page :is(.ov-forecast-chip, .ov-presence__pill) {
+  background: var(--ui-surface);
+  border-color: var(--rest-line);
+  color: var(--rest-ink);
+}
+.dark .restaurant-page .ov-account--rest {
+  background: linear-gradient(155deg, var(--ui-surface), color-mix(in srgb, #f59e42 6%, var(--ui-surface)));
+}
+.dark .restaurant-page .ov-exp__title { color: var(--rest-ink); }
+.dark .restaurant-page .ov-auto-budget b { color: var(--rest-ink); }
+.dark .restaurant-page .ov-todo-card .rest-todo:not(.rest-todo--zero) {
+  border-color: color-mix(in srgb, var(--rest-orange) 42%, var(--rest-line));
+  background: color-mix(in srgb, #f59e42 12%, var(--ui-surface-soft));
+}
+.dark .restaurant-page :is(.career-stat__value, .warehouse-item__info b) { color: var(--rest-ink); }
+.dark .restaurant-page :is(.career-stat__label, .career-stat__sub, .warehouse-item__desc, .warehouse-item__effect) { color: var(--rest-muted); }
+.dark .restaurant-page .career-rename-btn { background: var(--rest-orange-soft); color: var(--rest-orange); border-color: color-mix(in srgb, var(--rest-orange) 40%, transparent); }
+.dark .restaurant-page :is(.currency-row__value, .rest-card__title, .rest-card__heading, .mall-card__name, .rest-row b, .rest-todo b) {
+  color: var(--rest-ink);
+}
+.dark .restaurant-page :is(.currency-row__label, .rest-card__title small, .mall-card__meta, .mall-price del, .rest-todo__head) {
+  color: var(--rest-muted);
+}
+/* Currency tiles used an image-card palette with pale text. Keep their contrast
+   explicit in dark mode so balances remain readable across theme token changes. */
+.dark .restaurant-page .currency-row {
+  background: #202a35;
+  border-color: #394554;
+  color: #e8edf4;
+}
+.dark .restaurant-page .currency-row__label { color: #aab7c7; }
+.dark .restaurant-page .currency-row__value { color: #f3f6fb; }
+.dark .restaurant-page :is(.rest-todo--zero, .recipe-card--locked, .slot-card--locked, .opening-tier--claimed) {
+  opacity: 1;
+  color: var(--rest-muted);
+  background: color-mix(in srgb, var(--ui-surface-soft) 55%, var(--ui-surface));
+}
+.dark .restaurant-page .rest-todo--zero b { color: var(--rest-muted); }
+.dark .restaurant-page :is(.rest-badge, .rest-tag, .reward-chip, .recipe-level-chip, .bp-tier__label, .mall-price, .recipe-state-pill--warn) {
+  color: var(--rest-orange);
+  background: var(--rest-orange-soft);
+  border-color: var(--rest-line);
+}
+.dark .restaurant-page :is(.filter-chip--active, .cuisine-chip--active, .kind-btn--active, .build-item--selected, .bp-tier--ready, .opening-tier--ready) {
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  border-color: var(--ui-primary);
+}
+.dark .restaurant-page :is(.link-btn, .decor-number) { color: var(--ui-primary); }
+.dark .restaurant-page :is(.rest-tag--muted, .recipe-state-pill--locked, .recipe-proficiency__text) {
+  color: var(--rest-muted);
+  background: var(--ui-surface);
+}
+.dark .restaurant-page :is(.rest-tag--warn, .rest-alert--error, .recipe-card__unlock--locked) {
+  color: var(--rest-danger);
+  background: color-mix(in srgb, #f05c52 14%, var(--ui-surface));
+}
+.dark .restaurant-page :is(.rest-inline-error, .rest-error__title) { color: var(--rest-danger); }
+.dark .restaurant-page :is(.rest-alert--ok, .recipe-state-pill--full) {
+  color: var(--rest-green);
+  background: color-mix(in srgb, #36c783 14%, var(--ui-surface));
+}
+.dark .restaurant-page :is(.activity-progress, .slot-card__bar, .decor-progress__bar, .warehouse-bar, .recipe-proficiency__bar) {
+  background: var(--ui-border-strong);
+}
+.dark .restaurant-page .recipe-action-btn { color: #192015; }
+.dark .restaurant-page .recipe-action-btn:disabled { background: var(--ui-surface); color: var(--rest-muted); opacity: 1; }
 </style>

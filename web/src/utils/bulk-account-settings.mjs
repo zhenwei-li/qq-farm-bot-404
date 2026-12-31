@@ -22,6 +22,17 @@ const rootKeys = [
 ]
 
 const automationKeys = [
+  // 购买授权和份数只允许逐账号设置。
+  'restaurant_auto_enabled', 'restaurant_check_minutes', 'restaurant_interval_minutes', 'restaurant_max_actions',
+  'restaurant_max_seconds', 'restaurant_restock_threshold', 'restaurant_restock_target',
+  'restaurant_coin_reserve', 'restaurant_coin_limit', 'restaurant_coin_daily',
+
+  'restaurant_auto_task', 'restaurant_auto_activity_claim',
+  'restaurant_auto_mall_daily_welfare', 'restaurant_auto_mall_opening_share', 'restaurant_auto_use_items', 'restaurant_auto_gift_decor',
+  'restaurant_auto_research_recipe', 'restaurant_auto_select_dish', 'restaurant_auto_restock',
+  'restaurant_auto_study', 'restaurant_auto_study_fast', 'restaurant_auto_recall_study', 'restaurant_auto_patrol',
+  'restaurant_auto_mooch', 'restaurant_auto_friend_clean', 'restaurant_auto_place_items', 'restaurant_auto_clean_social_items',
+  'restaurant_auto_clean_trash', 'restaurant_auto_hire', 'restaurant_auto_claim_reward',
   'farm', 'farm_push', 'farm_illustrated', 'sell',
   'land_upgrade', 'fertilizer_gift', 'open_companion_gift', 'fertilizer_buy_organic', 'fertilizer_buy_normal',
   'fertilizer', 'fertilizer_multi_season', 'fertilizer_land_types', 'fertilizer_smart_seconds',
@@ -31,7 +42,8 @@ const automationKeys = [
   'ranch_sell', 'ranch_market_organic', 'ranch_market_organic_poop', 'ranch_market_organic_pinecone', 'ranch_market_discount_pinecone',
   'ranch_grass', 'ranch_grass_buy', 'ranch_grass_threshold_percent', 'ranch_fill_cans',
   'ranch_feed_normal', 'ranch_feed_normal_stage', 'ranch_feed_organic', 'ranch_feed_organic_stage',
-  'ranch_clean', 'ranch_stroke', 'ranch_lab_auto', 'ranch_decor_place', 'ranch_decor_gift', 'ranch_open_shiny_gift', 'ranch_friend_steal', 'ranch_friend_produce',
+  'ranch_clean', 'ranch_stroke', 'ranch_lab_auto', 'ranch_lab_allow_coupon', 'ranch_lab_coupon_limit', 'ranch_lab_plan',
+  'ranch_lab_animals', 'ranch_lab_animal', 'ranch_shine_stock', 'ranch_decor_place', 'ranch_decor_gift', 'ranch_open_shiny_gift', 'ranch_friend_steal', 'ranch_friend_produce',
   'ranch_friend_clean', 'ranch_friend_mosquito', 'ranch_task', 'ranch_illustrated',
   'ranch_share', 'ranch_daily_benefit', 'ranch_check_minutes', 'ranch_strategy',
   'ranch_bag_fallback', 'ranch_giant_book_fallback', 'ranch_coop_animal', 'ranch_shed_animal',

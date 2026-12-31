@@ -31,6 +31,12 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getDailyGiftOverview',
     'getRanchState',
     'getRestaurantState',
+    'getRestaurantCareer',
+    'getRestaurantBag',
+    'getRestaurantTasks',
+    'getRestaurantAutomationReport',
+    'previewRestaurantAutomation',
+    'runRestaurantAutomation',
     'getRanchActivityDirectorySnapshot',
     'getActivityDirectorySnapshot',
     'getActivityCenterSnapshot',
@@ -121,10 +127,31 @@ export class WorkerApiDispatcher {
                     result = await require('../services/ranch').getRanchState(args[0], args[1], args[2] ?? undefined);
                     break;
                 case 'getRestaurantState':
-                    result = await require('../services/restaurant').getRestaurantState(args[0] || 'overview');
+                    result = await require('../services/restaurant').getRestaurantState(args[0] || 'overview', msg.queueDeadline);
                     break;
                 case 'operateRestaurant':
                     result = await require('../services/restaurant').operateRestaurant(args[0], args[1] || {});
+                    break;
+                case 'getRestaurantCareer':
+                    result = await require('../services/restaurant/state').getRestaurantCareerLive();
+                    break;
+                case 'getRestaurantBag':
+                    result = await require('../services/restaurant/state').getRestaurantBagLive();
+                    break;
+                case 'getRestaurantTasks':
+                    result = await require('../services/restaurant/state').getRestaurantTasksLive();
+                    break;
+                case 'getRestaurantAutomationReport':
+                    result = await require('../services/restaurant/auto-budget').automationReport();
+                    break;
+                case 'previewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationPreview();
+                    break;
+                case 'reviewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationReport(args[0]);
+                    break;
+                case 'runRestaurantAutomation':
+                    result = await require('../services/restaurant-automation').runRestaurantAutomation(args[0], args[1] || {});
                     break;
                 case 'clearRanchIllustratedNew':
                     result = await require('../services/ranch/book').clearGiantBookNew();
@@ -547,9 +574,6 @@ export class WorkerApiDispatcher {
                     break;
                 case 'sendTravelInvite':
                     result = await require('../services/activity-center').sendTravelInvite(undefined, args[0]);
-                    break;
-                case 'acceptTravelInvite':
-                    result = await require('../services/activity-center').acceptTravelInvite(undefined, args[0]);
                     break;
                 case 'claimTravelInitialItem':
                     result = await require('../services/activity-center').claimTravelInitialItem();

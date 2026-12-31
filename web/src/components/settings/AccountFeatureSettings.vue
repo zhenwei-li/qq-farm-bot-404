@@ -4,6 +4,8 @@ import { storeToRefs } from 'pinia'
 import api from '@/api'
 import MysteryShopAutomationFields from '@/components/settings/MysteryShopAutomationFields.vue'
 import RanchCubPriority from '@/components/settings/RanchCubPriority.vue'
+import RestaurantStrategyPanel from '@/components/settings/RestaurantStrategyPanel.vue'
+import TravelDogPriority from '@/components/settings/TravelDogPriority.vue'
 import StrategySettingsTab from '@/components/settings/StrategySettingsTab.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -13,10 +15,13 @@ import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { CHARITY_FLOWER_ACTIVITY_WINDOW, CHUANSHU_ACTIVITY_WINDOW, isWithinActivityWindowMs, MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_BUSINESS_WINDOW, PET_DIARY_ACTIVITY_WINDOW, QINGMEI_ACTIVITY_WINDOW, RAIN_POEM_ACTIVITY_WINDOW, SHARE_REWARD_ACTIVITY_WINDOW, WISH_SIGN_ACTIVITY_WINDOW } from '@/constants/activity-windows'
 import { useRanchStore } from '@/stores/ranch'
 import { useFriendStore } from '@/stores/friend'
+import { useAccountStore } from '@/stores/account'
 import { mysteryShopSelectionSummary } from '@/utils/mystery-shop'
-import { isRanchActionActive, isRanchFeedStage, isRanchGroupOn, RANCH_AUTOMATION_DEFAULTS, RANCH_AUTOMATION_GROUPS, RANCH_AUTOMATION_LIMITS, RANCH_AUTOMATION_SWITCHES, RANCH_BAG_FALLBACK_OPTIONS, RANCH_FEED_STAGE_HINTS, RANCH_FEED_STAGE_OPTIONS, RANCH_GIANT_BOOK_FALLBACK_OPTIONS, RANCH_STRATEGY_OPTIONS, ranchUsesPreferredAnimal, setRanchGroupEnabled } from '@/utils/ranch'
+import { clampRestaurantCheckMinutes, RESTAURANT_AUTOMATION_SWITCH_KEYS } from '@/utils/restaurant-automation'
+import { auditTravelWhitelist, cleanedTravelWhitelist, normalizeTravelWhitelist } from '@/utils/travel-whitelist.mjs'
+import { isRanchActionActive, isRanchFeedStage, isRanchGroupOn, RANCH_AUTOMATION_DEFAULTS, RANCH_AUTOMATION_GROUPS, RANCH_AUTOMATION_LIMITS, RANCH_AUTOMATION_SWITCHES, RANCH_BAG_FALLBACK_OPTIONS, RANCH_FEED_STAGE_HINTS, RANCH_FEED_STAGE_OPTIONS, RANCH_GIANT_BOOK_FALLBACK_OPTIONS, RANCH_LAB_COUPON_LIMIT_MAX, RANCH_LAB_PLAN_OPTIONS, RANCH_STRATEGY_OPTIONS, ranchUsesPreferredAnimal, setRanchGroupEnabled } from '@/utils/ranch'
 
-type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'rare_shop' | 'activity' | 'ranch'
+type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'rare_shop' | 'activity' | 'ranch' | 'restaurant'
 
 const props = defineProps<{
   currentAccountName: string | null
@@ -95,6 +100,7 @@ function setRanchGroup(group: { key: 'own' | 'friend' | 'reward' }, enabled: boo
   setRanchGroupEnabled(group.key, automation.value.automation, enabled)
   emit('save', 'ranch', true)
 }
+const restaurantEnabledCount = computed(() => RESTAURANT_AUTOMATION_SWITCH_KEYS.filter(key => automation.value.automation[key] === true).length)
 // 子动作勾着但好友牧场总开关关闭时不算生效，避免模块摘要虚报已开启的自动动作数。
 const ranchEnabledCount = computed(() => ranchKeys.filter(key => isRanchActionActive(key, automation.value.automation)).length)
 const ranchCheckMinutes = computed(() => {
@@ -108,6 +114,31 @@ const ranchNeedsPreferred = computed(() => ranchUsesPreferredAnimal(
 ))
 const ranchCoopOptions = computed(() => ranchAnimalOptions('窝'))
 const ranchShedOptions = computed(() => ranchAnimalOptions('棚'))
+const ranchLabAnimalOptions = computed(() => ranchStore.animalOptions.filter(item => item.shine))
+const ranchLabFixedOptions = computed(() => [
+  { label: '请选择可培育的闪耀动物', value: 0 },
+  ...ranchLabAnimalOptions.value.map(item => ({ label: item.label, value: item.value })),
+])
+const ranchLabControlsDisabled = computed(() => props.saving || automation.value.automation.ranch_enabled !== true || automation.value.automation.ranch_own_enabled !== true)
+const ranchLabPlanHint = computed(() => RANCH_LAB_PLAN_OPTIONS.find(item => item.value === automation.value.automation.ranch_lab_plan)?.desc || RANCH_LAB_PLAN_OPTIONS[0]?.desc || '')
+const ranchLabSelectedIds = computed(() => {
+  const saved = automation.value.automation.ranch_lab_animals
+  const allIds = ranchLabAnimalOptions.value.map(item => item.value)
+  return Array.isArray(saved) && saved.length ? saved.map(Number).filter(id => allIds.includes(id)) : allIds
+})
+const ranchLabNeedsAnimal = computed(() => automation.value.automation.ranch_lab_plan === 'fixed')
+
+/** 补图鉴模式下至少保留一只参与动物；全选时规范化为空数组（后端语义：全部）。 */
+function setRanchLabAnimal(id: number, enabled: boolean) {
+  const allIds = ranchLabAnimalOptions.value.map(item => item.value)
+  const next = new Set(ranchLabSelectedIds.value)
+  if (enabled)
+    next.add(id)
+  else if (next.size > 1)
+    next.delete(id)
+  const selected = allIds.filter(value => next.has(value))
+  automation.value.automation.ranch_lab_animals = selected.length === allIds.length ? [] : selected
+}
 
 function ranchAnimalOptions(kind: string) {
   // 后端会拒绝窝/棚类型不匹配的动物，这里只列对应类型的可选项，避免必然失败的保存。
@@ -126,6 +157,7 @@ const moduleInfo: Record<ModuleKey, { title: string, description: string, icon: 
   rare_shop: { title: '稀有商店', description: '自动购买稀有种子并看广告换架', icon: 'i-carbon-flash', image: '', tone: 'amber' },
   activity: { title: '日常与活动', description: '日常任务、活动奖励和活动道具', icon: 'i-carbon-events', image: '/game-config/module_icons/activity-task.png', tone: 'violet' },
   ranch: { title: '牧场', description: '栏舍养殖、牧草罐头、好友牧场与每日奖励', icon: 'i-carbon-wheat', image: '/game-config/module_icons/ranch.png', tone: 'lime' },
+  restaurant: { title: '餐厅', description: '每日领取、外卖、菜品厨房、偷师、巡查与员工', icon: 'i-carbon-restaurant', image: '', tone: 'orange' },
 }
 
 const activeInfo = computed(() => activeModule.value ? moduleInfo[activeModule.value] : null)
@@ -172,6 +204,11 @@ function intervalTag(min: number, max: number) {
 }
 
 function moduleStateLabel(key: ModuleKey) {
+  if (key === 'restaurant') {
+    if (!moduleEnabled(key))
+      return '已关闭'
+    return restaurantEnabledCount.value > 0 ? '已开启' : '已开启 · 无生效子项'
+  }
   if (key === 'ranch') {
     if (automation.value.automation.ranch_enabled !== true)
       return '已暂停'
@@ -240,6 +277,13 @@ function summaryTags(key: ModuleKey) {
       automation.value.automation.rare_shop_auto_refresh === true && automation.value.automation.rare_shop_purchase_notify === true && '消息推送',
     ].filter(Boolean)
   }
+  if (key === 'restaurant') {
+    return [
+      moduleEnabled(key) ? `生效 ${restaurantEnabledCount.value}/${RESTAURANT_AUTOMATION_SWITCH_KEYS.length} 项` : '总开关已关闭',
+      `巡查间隔 ${clampRestaurantCheckMinutes(automation.value.automation.restaurant_interval_minutes ?? automation.value.automation.restaurant_check_minutes)} 分钟`,
+      automation.value.automation.restaurant_auto_buy_takeout_diamond === true && '钻石购买外卖',
+    ].filter(Boolean)
+  }
   if (key === 'ranch') {
     const paused = automation.value.automation.ranch_enabled !== true
     return [
@@ -254,7 +298,7 @@ function summaryTags(key: ModuleKey) {
     automation.value.automation.task ? '自动完成日常任务' : '不做日常',
     automation.value.automation.pet_auto_feed && `宠物看护 ${automation.value.automation.pet_auto_feed_target_days || 3} 天`,
     automation.value.automation.star_solar_claim && '节令小札',
-    showChuanshuActivity.value && automation.value.automation.travel_auto_enabled && '川蜀纪行·宠物旅行',
+    showChuanshuActivity.value && automation.value.automation.travel_auto_enabled && (automation.value.automation.travel_auto_start_trip === false ? '川蜀纪行·宠物旅行（仅接受同游邀请）' : '川蜀纪行·宠物旅行'),
     showQingMeiActivity.value && (automation.value.automation.qingmei_auto_claim_seed || automation.value.automation.qingmei_auto_brew_sell || automation.value.automation.qingmei_auto_buy_coupon || automation.value.automation.qingmei_auto_buy_diamond) && '琼酿换万金',
     SHOW_STAR_ACTIVITY && starFestivalEnabled.value && '心许千灯星垂野',
     SHOW_QIXI_ACTIVITY && qixiActivityEnabled.value && '鹊桥寄情',
@@ -283,6 +327,8 @@ function moduleEnabled(key: ModuleKey) {
     return automation.value.automation.rare_shop_auto_refresh === true
   if (key === 'ranch')
     return automation.value.automation.ranch_enabled === true
+  if (key === 'restaurant')
+    return automation.value.automation.restaurant_auto_enabled === true
   return activityEnabledCount.value > 0 || automation.value.automation.pet_auto_feed || automation.value.automation.task
 }
 
@@ -310,6 +356,10 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
   else if (key === 'ranch') {
     // 牧场总开关只负责暂停/恢复：不修改任何分组或子项开关，关闭后配置原样保留。
     automation.value.automation.ranch_enabled = enabled
+  }
+  else if (key === 'restaurant') {
+    // 与牧场一致：总开关只暂停/恢复，子项保留。
+    automation.value.automation.restaurant_auto_enabled = enabled
   }
   else {
     automation.value.automation.task = enabled
@@ -420,11 +470,22 @@ watch([closeFriendAccountId, needsCloseFriendList], () => { void reloadCloseFrie
 // ==================== 同游白名单（宠物旅行） ====================
 // 存的是好友 uid（与密友自动化同一套 id）。空列表 = 谁都不邀请 / 不接受，
 // 后端也这么判；界面必须把这点写清楚，避免误以为「不勾 = 全部好友」。
+// 白名单是持久化的 uid 数组，不会随好友列表变化自动清理：界面上只渲染「当前账号好友列表」里的人，
+// 但数组里可能残留自己或早已不是好友的 uid。计数只报当前好友里真正会生效的条目，
+// 失效条目单独提示并可一键清理（后端 travelWhiteList 也会剔除自己）。
 const travelFriendFilter = ref('')
 const travelFriendLoading = ref(false)
 const travelFriendError = ref('')
 const travelAvatarErrors = ref<Set<string>>(new Set())
-const travelFriendChoices = computed(() => (friendList.value || []).map((friend: any) => {
+const accountStore = useAccountStore()
+const travelFriendAccountId = computed(() => String(props.currentAccountId || ''))
+/** 只认属于当前账号的好友列表：friendStore 是全局单例，切号后旧账号的列表不能拿来给新账号勾选/审计。 */
+const travelFriendsForAccount = computed(() => (
+  travelFriendAccountId.value && friendStore.friendsAccountId === travelFriendAccountId.value
+    ? (friendList.value || [])
+    : []
+))
+const travelFriendChoices = computed(() => travelFriendsForAccount.value.map((friend: any) => {
   const uid = String(friend?.gid ?? '')
   const name = String(friend?.name || '').trim() || `GID:${uid}`
   return { uid, name, avatarUrl: String(friend?.avatarUrl || '') }
@@ -432,6 +493,27 @@ const travelFriendChoices = computed(() => (friendList.value || []).map((friend:
 const filteredTravelFriends = computed(() => {
   const keyword = travelFriendFilter.value.trim().toLowerCase()
   return keyword ? travelFriendChoices.value.filter(item => `${item.name}${item.uid}`.toLowerCase().includes(keyword)) : travelFriendChoices.value
+})
+/** 当前账号自己的 gid（来自 /api/accounts 的运行时状态；读不到时为空，后端仍会按登录态剔除自己）。 */
+const travelSelfGid = computed(() => String(accountStore.currentAccount?.gid ?? '').trim())
+/** 好友列表是否已属于当前账号且非空：为空可能只是读取失败，不能据此把白名单条目误判成「已不是好友」。 */
+const travelFriendListReady = computed(() => !!travelFriendAccountId.value
+  && friendStore.friendsAccountId === travelFriendAccountId.value
+  && travelFriendChoices.value.length > 0)
+const travelFriendUids = computed(() => travelFriendChoices.value.map(item => item.uid))
+const travelInviteAudit = computed(() => auditTravelWhitelist(whitelist('invite'), travelFriendUids.value, travelSelfGid.value, travelFriendListReady.value))
+const travelAcceptAudit = computed(() => auditTravelWhitelist(whitelist('accept'), travelFriendUids.value, travelSelfGid.value, travelFriendListReady.value))
+const travelInvalidCount = computed(() => travelInviteAudit.value.invalidCount + travelAcceptAudit.value.invalidCount)
+/** 失效条目的来源说明：自己的 gid（不能邀请/接受自己）与已不在当前好友列表的 uid。 */
+const travelStaleHint = computed(() => {
+  const parts: string[] = []
+  const selfCount = travelInviteAudit.value.self.length + travelAcceptAudit.value.self.length
+  const nonFriendCount = travelInviteAudit.value.nonFriends.length + travelAcceptAudit.value.nonFriends.length
+  if (selfCount)
+    parts.push(`自己的 ID${travelSelfGid.value ? `（${travelSelfGid.value}）` : ''} ${selfCount} 处`)
+  if (nonFriendCount)
+    parts.push(`已不在当前好友列表的 uid ${nonFriendCount} 条`)
+  return parts.join('、')
 })
 function whitelist(kind: 'invite' | 'accept'): string[] {
   const key = kind === 'invite' ? 'travel_auto_invite_uids' : 'travel_auto_accept_uids'
@@ -442,7 +524,7 @@ function isWhitelisted(kind: 'invite' | 'accept', uid: string): boolean {
 }
 function toggleWhitelist(kind: 'invite' | 'accept', uid: string, checked: boolean): void {
   const key = kind === 'invite' ? 'travel_auto_invite_uids' : 'travel_auto_accept_uids'
-  const next = whitelist(kind).filter(item => item !== uid)
+  const next = normalizeTravelWhitelist(whitelist(kind)).filter(item => item !== uid)
   if (checked) next.push(uid)
   automation.value.automation[key] = next
 }
@@ -450,9 +532,23 @@ function toggleWhitelist(kind: 'invite' | 'accept', uid: string, checked: boolea
 function selectWhitelist(kind: 'invite' | 'accept', checked: boolean): void {
   const visible = filteredTravelFriends.value.map(item => item.uid)
   const key = kind === 'invite' ? 'travel_auto_invite_uids' : 'travel_auto_accept_uids'
+  const current = normalizeTravelWhitelist(whitelist(kind))
   automation.value.automation[key] = checked
-    ? [...new Set([...whitelist(kind), ...visible])]
-    : whitelist(kind).filter(uid => !visible.includes(uid))
+    ? [...new Set([...current, ...visible])]
+    : current.filter(uid => !visible.includes(uid))
+}
+/** 清理失效条目：去掉自己与已不在好友列表里的 uid。好友列表没读到时不按「非好友」清理，只剔自己。 */
+function cleanInvalidWhitelist(): void {
+  const self = travelSelfGid.value
+  for (const kind of ['invite', 'accept'] as const) {
+    const key = kind === 'invite' ? 'travel_auto_invite_uids' : 'travel_auto_accept_uids'
+    const current = whitelist(kind)
+    const next = travelFriendListReady.value
+      ? cleanedTravelWhitelist(current, travelFriendUids.value, self)
+      : normalizeTravelWhitelist(current).filter(uid => !(self && self !== '0' && uid === self))
+    if (next.length !== current.length || next.some((uid, index) => uid !== current[index]))
+      automation.value.automation[key] = next
+  }
 }
 function markTravelAvatarError(uid: string): void {
   travelAvatarErrors.value = new Set([...travelAvatarErrors.value, uid])
@@ -527,6 +623,14 @@ onUnmounted(() => {
     window.clearInterval(nowTimer)
 })
 watch(() => props.currentAccountId, loadQixiFriends)
+// 同游白名单按「当前账号的好友列表」审计有效条目：打开活动卡片（或卡片开着时切号）后，
+// 若好友列表还不是当前账号的，先读一次（缓存优先，不强制同步）；读取失败时只剔自己、不误判非好友。
+watch([travelFriendAccountId, activeModule, () => automation.value?.automation?.travel_auto_enabled], () => {
+  if (activeModule.value !== 'activity' || !automation.value?.automation?.travel_auto_enabled)
+    return
+  if (friendStore.friendsAccountId !== travelFriendAccountId.value)
+    void reloadTravelFriends()
+})
 </script>
 
 <template>
@@ -638,10 +742,15 @@ watch(() => props.currentAccountId, loadQixiFriends)
                   <BaseSwitch v-model="strategy.prioritize2x2Crops" label="优先种植 2×2 作物" />
                   <BaseSwitch v-model="automation.automation.sell" label="卖果实" />
                   <BaseSwitch v-model="automation.automation.golden_bug_clear" label="祛除黄金虫" />
+                  <BaseSwitch v-model="automation.automation.farm_auto_clean_interaction_items" label="自动清理自家农场互动道具" />
+                  <BaseSwitch v-model="automation.automation.farm_auto_ignite_fireworks" label="自动点燃自家农场烟花" />
                   <BaseSwitch v-model="automation.automation.farm_push" label="推送触发巡田" />
                   <BaseSwitch v-model="automation.automation.farm_illustrated" label="图鉴自动领奖（普通/超变）" />
                   <BaseSwitch v-model="automation.automation.skip_own_weed_bug" label="保留自己农场的草虫" />
                 </div>
+                <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                  自动清理与自动点燃烟花各自独立控制，按约 10 分钟周期巡检自家农场；静默时段不运行，不消耗背包库存。烟花（6001/6002）仅受「自动点燃自家农场烟花」控制。
+                </p>
               </section>
 
               <section class="border border-gray-100 rounded-lg p-4 dark:border-gray-700">
@@ -919,6 +1028,8 @@ watch(() => props.currentAccountId, loadQixiFriends)
               </section>
             </div>
 
+            <RestaurantStrategyPanel v-else-if="activeModule === 'restaurant'" v-model="automation.automation" />
+
             <div v-else-if="activeModule === 'ranch'" class="space-y-4">
               <section
                 v-if="automation.automation.ranch_enabled !== true"
@@ -1051,6 +1162,129 @@ watch(() => props.currentAccountId, loadQixiFriends)
                 </p>
               </section>
 
+              <section v-if="automation.automation.ranch_lab_auto === true" class="border border-gray-100 rounded-lg p-4 space-y-4 dark:border-gray-700">
+                <div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                      自动培育闪耀幼崽
+                    </div>
+                    <span class="rounded-full bg-amber-100 px-2 py-0.5 text-[0.6875rem] text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Beta</span>
+                  </div>
+                  <p class="mt-1 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                    目标：把选中的动物五色都培育到极曜。色系和档位要成熟收获后才揭晓，结果是随机的。
+                  </p>
+                  <div class="mt-2 border border-amber-200 rounded-lg bg-amber-50/80 px-3 py-2 text-xs text-amber-700 leading-5 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-300">
+                    Beta 功能，仍需进一步测试。建议先观察几轮培育和放养结果，并确认松果、点券、金券消耗符合预期。
+                  </div>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <BaseSelect
+                      v-model="automation.automation.ranch_lab_plan"
+                      label="怎么培育"
+                      :options="RANCH_LAB_PLAN_OPTIONS"
+                      :disabled="ranchLabControlsDisabled"
+                    />
+                    <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                      {{ ranchLabPlanHint }}
+                    </p>
+                  </div>
+                  <div class="space-y-2">
+                    <div class="flex items-start justify-between gap-4 border border-gray-100 rounded-lg bg-gray-50/70 px-3 py-2.5 dark:border-gray-700 dark:bg-gray-900/40">
+                      <div class="min-w-0">
+                        <div class="text-sm text-gray-800 font-medium leading-5 dark:text-gray-200">
+                          松果用完后允许用点券
+                        </div>
+                        <p class="mt-1 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                          每周一、周五刷新。每次先用松果（1000 个）；松果次数用完后，打开这里才会用点券（30 点券）。每次培育还要扣金券，不花钻石。
+                        </p>
+                      </div>
+                      <BaseSwitch
+                        v-model="automation.automation.ranch_lab_allow_coupon"
+                        class="shrink-0"
+                        :disabled="ranchLabControlsDisabled"
+                        aria-label="松果用完后允许用点券"
+                      />
+                    </div>
+                    <BaseInput
+                      v-model.number="automation.automation.ranch_lab_coupon_limit"
+                      label="每周最多用点券几次"
+                      type="number"
+                      :min="0"
+                      :max="RANCH_LAB_COUPON_LIMIT_MAX"
+                      step="1"
+                      :disabled="ranchLabControlsDisabled || automation.automation.ranch_lab_allow_coupon !== true"
+                    />
+                    <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                      填 0 等于不用点券；最多填 3。
+                    </p>
+                  </div>
+                </div>
+
+                <div v-if="automation.automation.ranch_lab_plan === 'illustrated'" class="space-y-2">
+                  <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                    培育哪些动物
+                  </div>
+                  <div v-if="ranchLabAnimalOptions.length" class="grid gap-2 sm:grid-cols-2">
+                    <div
+                      v-for="animal in ranchLabAnimalOptions"
+                      :key="animal.value"
+                      class="flex items-center justify-between gap-3 border border-gray-100 rounded-lg bg-gray-50/70 px-3 py-2 dark:border-gray-700 dark:bg-gray-900/40"
+                    >
+                      <div class="min-w-0">
+                        <div class="text-sm text-gray-800 font-medium dark:text-gray-200">
+                          {{ animal.label }}
+                        </div>
+                        <div class="text-xs text-gray-500 dark:text-gray-400">
+                          {{ ranchLabSelectedIds.includes(animal.value) ? '会培育' : '不培育' }}
+                        </div>
+                      </div>
+                      <BaseSwitch
+                        :model-value="ranchLabSelectedIds.includes(animal.value)"
+                        class="shrink-0"
+                        :disabled="ranchLabControlsDisabled || (ranchLabSelectedIds.includes(animal.value) && ranchLabSelectedIds.length <= 1)"
+                        :aria-label="`是否培育：${animal.label}`"
+                        @update:model-value="setRanchLabAnimal(animal.value, !!$event)"
+                      />
+                    </div>
+                  </div>
+                  <p v-else class="text-xs text-amber-600 leading-5 dark:text-amber-400">
+                    动物清单未加载成功，暂无法选择；请刷新或重新打开牧场设置。
+                  </p>
+                  <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                    至少留一只。全部勾选就是 4 只都培育；没解锁的会等解锁后再继续。勾选的动物五色都极曜后，自动培育才会停止。
+                  </p>
+                </div>
+
+                <div v-if="ranchLabNeedsAnimal" class="space-y-1 sm:max-w-md">
+                  <BaseSelect
+                    v-model="automation.automation.ranch_lab_animal"
+                    label="固定培育的动物"
+                    placeholder="请选择可培育的闪耀动物"
+                    :options="ranchLabFixedOptions"
+                    :disabled="ranchLabControlsDisabled"
+                  />
+                  <p class="text-xs text-gray-500 leading-5 dark:text-gray-400">
+                    一直培育这只，直到本周次数用完或材料不足；不看图鉴目标。未选择或尚未解锁时不培育。
+                  </p>
+                </div>
+
+                <div class="border border-gray-100 rounded-lg bg-gray-50/70 p-3 space-y-1 text-xs text-gray-500 leading-5 dark:border-gray-700 dark:bg-gray-900/25 dark:text-gray-400">
+                  <p v-if="automation.automation.ranch_lab_plan === 'illustrated'">
+                    • 怎么选：每次培育后重新看图鉴，优先选离极曜最远的那只；一样远时先选便宜的。
+                  </p>
+                  <p>
+                    • 什么时候停：已选动物五色全极曜就停；次数用完就等下次刷新再继续；重启不会丢进度。改了方案、动物或点券设置会马上按新设置重新判断。
+                  </p>
+                  <p>
+                    • 怎么更新图鉴：闪耀幼崽要放养、成熟并收获后才会记录；建议同时开启「自动放养闪耀幼崽」和「自动收获」。
+                  </p>
+                  <p>
+                    • 和补栏的关系：开启自动放养后，闪耀幼崽先占空位，普通补栏（包括巨大图鉴）会让路；关闭时旧的「按背包库存」仍可能放养闪耀幼崽。
+                  </p>
+                </div>
+              </section>
+
               <section v-if="automation.automation.ranch_buy === true" class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <div>
                   <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
@@ -1179,6 +1413,12 @@ watch(() => props.currentAccountId, loadQixiFriends)
                   图鉴进度与藏品评分奖励每 30 分钟检查一次，达标就领、已领档位不重复领；文创藏品只点亮到 1 星，后续升星仍需在「个人 → 宠物 → 旅行 → 旅行纪念」手动确认材料。
                 </div>
                 <div v-if="automation.automation.travel_auto_enabled" class="border border-gray-100 rounded-lg bg-gray-50/70 p-3 space-y-3 dark:border-gray-700 dark:bg-gray-900/25">
+                  <div>
+                    <BaseSwitch v-model="automation.automation.travel_auto_start_trip" label="自动出发（自己带行囊出游）" />
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      关闭后不主动自己出游，只接受下面白名单里好友的同游邀请；需同时开启「自动接受指定好友的同游邀请」并勾选好友。关闭期间不会自动买食物，领取类动作照常执行。
+                    </p>
+                  </div>
                   <div class="grid gap-3 sm:grid-cols-2">
                     <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="看护换岗" />
                     <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="缺货时自动买食物" />
@@ -1188,6 +1428,28 @@ watch(() => props.currentAccountId, loadQixiFriends)
                     <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_coupon" label="允许点券" />
                     <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_diamond" label="允许钻石" />
                   </div>
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseInput
+                      v-model.number="automation.automation.travel_auto_food_count"
+                      label="每次携带食物份数（1~9）"
+                      type="number"
+                      min="1"
+                      max="9"
+                      hint="默认 1 份；实际不超过所选食物的可携带上限，库存不足且允许自动购买时按差额补买。"
+                    />
+                    <BaseInput
+                      v-model.number="automation.automation.travel_auto_toy_count"
+                      label="每次携带玩具份数（0~9）"
+                      type="number"
+                      min="0"
+                      max="9"
+                      hint="默认 1 份；0 表示不带玩具，实际不超过食物份数与玩具库存。"
+                    />
+                  </div>
+                </div>
+
+                <div v-if="automation.automation.travel_auto_enabled" class="border border-gray-100 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/25">
+                  <TravelDogPriority v-model="automation.automation" />
                 </div>
 
                 <!-- 同游邀请：默认关，必须先勾好友，空列表谁都不处理 -->
@@ -1203,11 +1465,19 @@ watch(() => props.currentAccountId, loadQixiFriends)
                     </div>
                     <input v-model="travelFriendFilter" class="travel-whitelist__search" placeholder="搜昵称或 ID" type="search" aria-label="搜昵称或 ID">
                     <div class="travel-whitelist__tools">
-                      <span class="travel-whitelist__count">邀请 {{ whitelist('invite').length }} · 接受 {{ whitelist('accept').length }}</span>
+                      <span class="travel-whitelist__count" title="只统计当前好友列表里、且不是自己的条目；失效条目不计入">邀请 {{ travelInviteAudit.valid.length }} · 接受 {{ travelAcceptAudit.valid.length }}</span>
                       <button type="button" class="travel-whitelist__link" :disabled="travelFriendLoading" @click="reloadTravelFriends(true)">
                         {{ travelFriendLoading ? '刷新中…' : '刷新好友' }}
                       </button>
                     </div>
+                  </div>
+                  <div v-if="travelInvalidCount > 0" class="travel-whitelist__stale">
+                    <span class="travel-whitelist__stale-text">
+                      白名单里另有 {{ travelInvalidCount }} 条不会生效：{{ travelStaleHint }}
+                    </span>
+                    <button type="button" class="travel-whitelist__link" @click="cleanInvalidWhitelist">
+                      清理无效条目
+                    </button>
                   </div>
                   <p v-if="travelFriendError" class="mt-2 text-xs text-rose-500 dark:text-rose-400">{{ travelFriendError }}</p>
                   <p v-else-if="!travelFriendChoices.length" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
@@ -1272,7 +1542,7 @@ watch(() => props.currentAccountId, loadQixiFriends)
                     <span class="travel-whitelist__hint">批量只作用于当前筛选结果</span>
                   </div>
                   <p class="travel-whitelist__note">
-                    邀请只在出发后 60 分钟内发出，且只发给「当前可邀请」的好友；已经发过、正在等对方响应的人不会重复邀请。接受邀请会直接进入好友的行程，所以自己已经在旅行时不会接受。
+                    只有当前好友列表里、且不是自己的白名单条目会生效；邀请只在出发后 60 分钟内发出，且只发给「当前可邀请」的好友；已经发过、正在等对方响应的人不会重复邀请。接受邀请 = 带着邀请人的邀请码出发与好友结伴（游戏没有单独的「接受」接口），所以自己已经有宠物在旅行时不会接受。
                   </p>
                 </div>
               </section>
@@ -1715,6 +1985,26 @@ watch(() => props.currentAccountId, loadQixiFriends)
   color: var(--ui-muted);
   font-size: 11px;
   line-height: 18px;
+}
+
+.travel-whitelist__stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, #b4762b 40%, var(--ui-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, #b4762b 8%, transparent);
+  color: var(--ui-muted);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.travel-whitelist__stale-text {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 @media (max-width: 720px) {

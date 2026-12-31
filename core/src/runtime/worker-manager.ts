@@ -22,6 +22,13 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     getRanchState: 40000,
     getRestaurantState: 45000,
     operateRestaurant: 45000,
+    getRestaurantCareer: 45000,
+    getRestaurantBag: 45000,
+    getRestaurantTasks: 45000,
+    getRestaurantAutomationReport: 45000,
+    previewRestaurantAutomation: 45000,
+    reviewRestaurantAutomation: 45000,
+    runRestaurantAutomation: 120000,
     useItem: 40000,
     // 锁定/解锁是面板写操作，需要排在自动化任务之后执行（内部还会先拉一次背包再发 LockItems/UnlockItems），
     // 与 useItem 同类：后台巡查占用互斥队列时默认 10s 会直接以 API Timeout 失败，前端只看到「锁定失败」。
@@ -554,7 +561,9 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 }
             });
 
-            worker.process.send({ type: 'api_call', id, method, args });
+            // 排队预算从主进程收到请求算起，给游戏读写和场景恢复留出时间。
+            const queueDeadline = method === 'getRestaurantState' ? Date.now() + 30000 : undefined;
+            worker.process.send({ type: 'api_call', id, method, args, ...(queueDeadline && { queueDeadline }) });
         });
     }
 

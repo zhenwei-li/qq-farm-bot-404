@@ -77,6 +77,16 @@ export interface AutomationConfig extends RanchAutomationConfig {
    */
   golden_bug_clear: boolean;
   /**
+   * 独立定时巡检自家农场场上生效中的普通互动道具（青蛙/小兔子/发疯大葱）与地块级道具（黄金虫/足球/乌云）。
+   * 不消耗背包库存，每 10 分钟检查一次，静默时段不运行；默认关闭，由用户主动开启。
+   */
+  farm_auto_clean_interaction_items: boolean;
+  /**
+   * 独立定时巡检自家农场场上生效中的烟花（6001/6002）并点燃。
+   * 与普通互动道具清理分别控制；默认关闭，由用户主动开启。
+   */
+  farm_auto_ignite_fireworks: boolean;
+  /**
    * 好友捣乱时优先用背包里的黄金虫（301101）代替普通虫。
    * 受 goldenBugKeepCount（背包保留数量）与 goldenBugRoundLimit（单轮上限）约束，
    * 且只在「好友捣乱」主开关开启时才会用——不会因为开了这个细分开关就额外去放虫。
@@ -94,7 +104,11 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_claim_pass: boolean;
   /** 出行初始道具（见面礼）：空请求、服务端幂等，重复调用不会重复发奖。 */
   travel_auto_claim_initial: boolean;
-  /** @deprecated 旧的自动出游开关，已合并进 travel_auto_enabled；保留字段只为兼容旧配置。 */
+  /**
+   * 自动出发（自己带行囊出游，单人 PlaceItem）。默认开；显式关闭后不主动自己出发，
+   * 只保留对白名单同游邀请的接受（需同时开启 travel_auto_accept_invite 并勾选好友）。
+   * 总开关 travel_auto_enabled 仍决定整条旅行自动化是否排程。
+   */
   travel_auto_start_trip: boolean;
   travel_auto_buy_food: boolean;
   /** 库存为 0 时允许用来买食物的货币：默认只开金币。 */
@@ -102,6 +116,12 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_buy_allow_coupon: boolean;
   travel_auto_buy_allow_diamond: boolean;
   travel_auto_guard_swap: boolean;
+  /** 自动出行宠物犬优先顺序（狗 id 数组；空数组=按旅行加点降序，同分按 id 降序）。 */
+  travel_auto_dog_priority: string[];
+  /** 自动出发时每次携带的食物份数（1~9，默认 1；实际不超过所选食物的 placeMax 与可买/库存上限）。 */
+  travel_auto_food_count: number;
+  /** 自动出发时每次携带的玩具份数（0~9，默认 1；0 表示不带玩具，实际不超过食物份数与库存）。 */
+  travel_auto_toy_count: number;
   /** 自动收取好友赠来的明信片（重复卡会由服务端折成碎片，一并收下） */
   travel_auto_claim_card: boolean;
   /** 自动领取四川图鉴（卡册）进度达标但还没领的档位奖励 */
@@ -118,6 +138,72 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_invite_uids: string[];
   /** 自动接受白名单（好友 uid；空列表=一个都不接受） */
   travel_auto_accept_uids: string[];
+  /** QQ 餐厅日常自动化：总开关默认关闭 */
+  restaurant_max_actions: number;
+  restaurant_max_seconds: number;
+  restaurant_restock_threshold: number;
+  restaurant_restock_target: number;
+  restaurant_coin_reserve: number;
+  restaurant_coin_limit: number;
+  restaurant_coin_daily: number;
+  restaurant_voucher_daily: number;
+  restaurant_diamond_daily: number;
+  restaurant_voucher_reserve: number;
+  restaurant_diamond_reserve: number;
+  restaurant_auto_friend_clean: boolean;
+  restaurant_auto_enabled: boolean;
+  restaurant_auto_task: boolean;
+  restaurant_auto_activity_claim: boolean;
+  restaurant_auto_mall_free: boolean;
+  restaurant_auto_mall_daily_welfare: boolean;
+  restaurant_auto_mall_opening_share: boolean;
+  restaurant_auto_clean_trash: boolean;
+  restaurant_auto_clean_social_items: boolean;
+  restaurant_auto_use_items: boolean;
+  restaurant_auto_use_decor: boolean;
+  restaurant_auto_gift_decor: boolean;
+  restaurant_decor_gift_gids: string[];
+  restaurant_auto_buy_takeout: boolean;
+  restaurant_auto_buy_takeout_count: number;
+  restaurant_auto_buy_takeout_voucher: boolean;
+  restaurant_auto_buy_takeout_voucher_count: number;
+  restaurant_auto_buy_takeout_diamond: boolean;
+  restaurant_auto_buy_takeout_diamond_count: number;
+  restaurant_auto_buy_takeout_limited_voucher: boolean;
+  restaurant_auto_buy_takeout_limited_diamond: boolean;
+  restaurant_auto_buy_takeout_limited_diamond_count: number;
+  restaurant_check_minutes: number;
+  restaurant_interval_minutes: number;
+  restaurant_daily_coin_limit: number;
+  restaurant_hire_hours: number;
+  restaurant_hire_limit: number;
+  restaurant_hire_roles: number[];
+  restaurant_friend_gids: string[];
+  restaurant_friend_blacklist: string[];
+  restaurant_quiet_enabled: boolean;
+  restaurant_quiet_start: string;
+  restaurant_quiet_end: string;
+  restaurant_study_limit: number;
+  restaurant_restock_count: number;
+  restaurant_dish_strategy: 'level' | 'exp' | 'profit' | 'preferred';
+  restaurant_main_dish: number;
+  restaurant_side_dish: number;
+  restaurant_fallback_strategy: 'level' | 'exp' | 'profit' | 'none';
+  restaurant_inventory_first: boolean;
+  restaurant_allow_stock_loss: boolean;
+  restaurant_decor_budget: number;
+  restaurant_auto_reveal_hint: boolean;
+  restaurant_auto_study: boolean;
+  restaurant_auto_study_fast: boolean;
+  restaurant_auto_recall_study: boolean;
+  restaurant_auto_research_recipe: boolean;
+  restaurant_auto_select_dish: boolean;
+  restaurant_auto_hire: boolean;
+  restaurant_auto_restock: boolean;
+  restaurant_auto_claim_reward: boolean;
+  restaurant_auto_patrol: boolean;
+  restaurant_auto_mooch: boolean;
+  restaurant_auto_place_items: boolean;
   /**
    * 巡田自动务农时跳过清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱 / 青蛙）。
    * 关掉自动清理后，这些道具会留在场上等农场主手动点燃，方便和朋友互动；

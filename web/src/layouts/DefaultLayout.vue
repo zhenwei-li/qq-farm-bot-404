@@ -6,7 +6,7 @@ import MysteryMerchantBanner from '@/components/shop/MysteryMerchantBanner.vue'
 import Sidebar from '@/components/Sidebar.vue'
 import TopAccountMenu from '@/components/TopAccountMenu.vue'
 import SceneSwitch from '@/components/ui/SceneSwitch.vue'
-import { menuRoutes } from '@/router/menu'
+import { getSceneMenuItems, menuRoutes } from '@/router/menu'
 import { useAppStore } from '@/stores/app'
 import { useSceneStore } from '@/stores/scene'
 
@@ -22,25 +22,27 @@ const currentMenuItem = computed(() => {
   return menuRoutes.find(item => item.path === path)
 })
 const pageTitle = computed(() => currentMenuItem.value?.label || '概览')
-const pageDescription = computed(() => currentMenuItem.value?.description || '')
+const pageDescription = computed(() => currentMenuItem.value?.sceneViews?.[scene.value]?.description
+  ?? currentMenuItem.value?.description ?? '')
 
-// 宠物和分析只有农场有，切到牧场场景后停在原路由会看到与场景对不上的页面，
-// 所以跟着菜单一起回到两个场景都有的个人页。
+// 宠物、分析等只属于部分场景，切场景后停在原路由会看到与场景对不上的页面：
+// 保留可用的当前路径，否则恢复该场景上次的页面，再回到共用概览。
 const availablePaths = computed(() => new Set(
-  menuRoutes
-    .filter(item => (scene.value === 'restaurant'
-      ? item.scenes?.includes('restaurant')
-      : (!item.scenes || item.scenes.includes(scene.value))))
-    .map(item => item.path ? `/${item.path}` : '/'),
+  getSceneMenuItems(scene.value).map(item => `/${item.path}`),
 ))
 
-watch([() => router.currentRoute.value.path, scene] as const, ([path]) => {
-  if (!availablePaths.value.has(path)) {
-    if (scene.value === 'restaurant')
-      router.replace('/restaurant')
-    else
-      router.replace('/personal')
+// 只在 watcher 内读写、不参与渲染，不需要响应式。
+const lastPathByScene: Record<string, string> = {}
+
+watch([() => router.currentRoute.value.path, scene] as const, ([path, currentScene]) => {
+  if (availablePaths.value.has(path)) {
+    lastPathByScene[currentScene] = path
+    return
   }
+  const remembered = lastPathByScene[currentScene]
+  const target = remembered && availablePaths.value.has(remembered) ? remembered : '/'
+  if (target !== path)
+    router.replace(target)
 }, { immediate: true })
 
 onUnmounted(() => {
@@ -100,7 +102,8 @@ onUnmounted(() => {
         <main class="app-content">
           <MysteryMerchantBanner v-if="scene !== 'restaurant'" class="mb-4" />
           <RouterView v-slot="{ Component, route }">
-            <component :is="Component" :key="route.path" />
+            <!-- 切场景后的重定向完成前不渲染与场景不符的页面，避免它先发一轮请求。 -->
+            <component :is="Component" v-if="availablePaths.has(route.path)" :key="route.path" />
           </RouterView>
         </main>
       </div>
@@ -133,11 +136,11 @@ onUnmounted(() => {
   position: relative;
   z-index: 30;
   display: flex;
-  height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+  height: var(--topbar-safe);
   flex: none;
   align-items: center;
   gap: 0.75rem;
-  padding: env(safe-area-inset-top, 0px) max(var(--shell-gutter), env(safe-area-inset-right, 0px)) 0 max(var(--shell-gutter), env(safe-area-inset-left, 0px));
+  padding: max(0px, calc(var(--topbar-safe) - var(--topbar-h))) max(var(--shell-gutter), env(safe-area-inset-right, 0px)) 0 max(var(--shell-gutter), env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--surface-border);
   background: color-mix(in srgb, var(--surface-1) 86%, transparent);
   backdrop-filter: blur(14px);
@@ -187,7 +190,8 @@ onUnmounted(() => {
   /* overflow-y:auto 会让浏览器把 overflow-x 也算成 auto；内容一旦超宽就能横向拖动。
      显式关掉横向滚动，避免手机上误触左右滑。内部需要横滑的 tab 栏自己带 overflow-x:auto，不受影响。 */
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  /* 禁止滚动链和橡皮筋，避免内部滚到底后把整个 document 拖走 */
+  overscroll-behavior: none;
   -webkit-overflow-scrolling: touch;
 }
 

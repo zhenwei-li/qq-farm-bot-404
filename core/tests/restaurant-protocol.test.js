@@ -42,6 +42,21 @@ test('餐厅协议按本机客户端 schema 编码创建、补货、雇佣和清
     assert.equal(Number(replace.dish_id), 1902002);
 
     assert.equal(hex(ns, 'HireStaffRequest', { targets: [{ source: 1, tier_id: 1, job: 1, cfg_id: 19 }] }), '0a080801180120013013');
+    const hireFriend = roundTrip(ns, 'HireStaffRequest', { targets: [{ source: 2, target_id: '1284555326', tier_id: 1, job: 3 }] });
+    assert.equal(Number(hireFriend.targets[0].source), 2);
+    assert.equal(String(hireFriend.targets[0].target_id), '1284555326');
+    assert.equal(Number(hireFriend.targets[0].tier_id), 1);
+    assert.equal(Number(hireFriend.targets[0].job), 3);
+    assert.equal(Number(hireFriend.targets[0].cfg_id || 0), 0);
+    const changeJob = roundTrip(ns, 'ChangeStaffJobRequest', { employment_id: '1284555326', job: 2 });
+    assert.equal(String(changeJob.employment_id), '1284555326');
+    assert.equal(Number(changeJob.job), 2);
+    const changedStaff = roundTrip(ns, 'ChangeStaffJobResponse', {
+        staff: { staff_id: '9007199254740993', employment_id: '1284555326', job: 2, can_change_job: true },
+    });
+    assert.equal(String(changedStaff.staff.employment_id), '1284555326');
+    assert.equal(Number(changedStaff.staff.job), 2);
+    assert.equal(changedStaff.staff.can_change_job, true);
     assert.equal(hex(ns, 'CleanTrashRequest', { trash_ids: Buffer.alloc(0) }), '1200');
     assert.equal(hex(ns, 'CleanTrashRequest', { host_gid: '1218027757' }).startsWith('08'), true);
 });
@@ -254,4 +269,297 @@ test('餐厅开业大吉与爆单计划活动协议', async () => {
     assert.equal(Number(fund.growth_fund.level), 4);
     assert.equal(Number(fund.growth_fund.groups[0].tiers[0].tier_id), 4);
     assert.equal(Number(fund.growth_fund.tiers[0].free_reward[0].id), 1036);
+});
+
+test('餐厅仓库同时解析实体道具与虚拟货币', () => {
+    const model = require('../dist/services/restaurant/model');
+    const bag = model.mapBag({
+        physical_items: [{ id: 80041, count: 2, tab_id: 1 }],
+        virtual_items: [
+            { id: 1034, count: 23960 },
+            { id: 1036, count: 476 },
+            { id: 1004, count: 12 },
+            { id: 1035, count: 3600 },
+        ],
+        max_grid_num: 210,
+        curr_grid_num: 1,
+        global_scene_id: 3,
+    });
+    assert.equal(bag.items.length, 1);
+    assert.equal(bag.items[0].itemId, 80041);
+    assert.equal(bag.capacity, 210);
+    assert.equal(bag.usedSlots, 1);
+    assert.equal(bag.virtualItems.length, 4);
+    assert.equal(bag.allItems.find(item => item.itemId === 1034).count, 23960);
+    assert.equal(bag.allItems.find(item => item.itemId === 1036).count, 476);
+    assert.equal(bag.allItems.find(item => item.itemId === 1004).icon, '/restaurant-assets/items/1004.png');
+    assert.equal(bag.allItems.find(item => item.itemId === 1035).count, 3600);
+});
+
+test('餐厅菜谱状态区分配餐可上架与主菜未掌握', () => {
+    const model = require('../dist/services/restaurant/model');
+    const side = model.mapRecipeProgress({ dish_id: 1900403, recipe_state: 0, proficiency: 0 });
+    assert.equal(side.isSide, true);
+    assert.equal(side.mastered, true);
+    assert.equal(side.statusName, '可上架');
+    assert.equal(side.canResearch, false);
+    assert.equal(side.proficiencyMax, 0);
+    const main = model.mapRecipeProgress({ dish_id: 1901004, recipe_state: 0, proficiency: 3 });
+    assert.equal(main.isSide, false);
+    assert.equal(main.mastered, false);
+    assert.equal(main.notMastered, true);
+    assert.equal(main.proficiencyMax, 4);
+    const masteredMain = model.mapRecipeProgress({ dish_id: 1902004, recipe_state: 2 });
+    assert.equal(masteredMain.mastered, true);
+});
+
+test('餐厅活动列表遇到无关槽位 wire type 冲突时降级解码仍可保留开业大吉与爆单计划', async () => {
+    const { loadProto, types } = require('../dist/utils/proto');
+    const network = require('../dist/utils/network');
+    const transport = require('../dist/services/restaurant/transport');
+    const model = require('../dist/services/restaurant/model');
+    await loadProto();
+
+    const ActivityContent = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityContent');
+    const ActivityBodyTask = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityBodyTask');
+    const ActivityBodyGrowthFund = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityBodyGrowthFund');
+
+    const openingEntry = protobuf.Writer.create();
+    openingEntry.uint32((1 << 3) | 2).bytes(ActivityContent.encode({ activity_id: 301, name: '开业大吉' }).finish());
+    openingEntry.uint32((124 << 3) | 2).bytes(ActivityBodyTask.encode({ tier_points: 42 }).finish());
+    // 模拟无关活动槽位 108 内出现未知字段 wire type 6，触发 strict decode 抛 invalid wire type 6
+    openingEntry.uint32((108 << 3) | 2).bytes(Buffer.from([0x7e, 0x01]));
+
+    const passEntry = protobuf.Writer.create();
+    passEntry.uint32((1 << 3) | 2).bytes(ActivityContent.encode({ activity_id: 222, name: '爆单计划' }).finish());
+    passEntry.uint32((122 << 3) | 2).bytes(ActivityBodyGrowthFund.encode({ level: 4, score: 150 }).finish());
+
+    const replyWriter = protobuf.Writer.create();
+    replyWriter.uint32((1 << 3) | 2).bytes(openingEntry.finish());
+    replyWriter.uint32((1 << 3) | 2).bytes(passEntry.finish());
+    const rawBody = replyWriter.finish();
+
+    assert.throws(() => types.ActivityListReply.decode(rawBody), /invalid wire type 6/);
+
+    const originalSend = network.sendMsgAsync;
+    network.sendMsgAsync = async () => ({ body: rawBody });
+    try {
+        const decoded = await transport.rpc('activityList', { game_scene_id: 3 });
+        const mapped = model.mapRestaurantActivities(decoded);
+        assert.equal(mapped.opening?.activityId, 301);
+        assert.equal(mapped.opening?.tierPoints, 42);
+        assert.equal(mapped.battlePass?.activityId, 222);
+        assert.equal(mapped.battlePass?.level, 4);
+        assert.equal(mapped.battlePass?.score, 150);
+    } finally {
+        network.sendMsgAsync = originalSend;
+    }
+});
+
+test('餐厅活动子字段 122 内部子字段 wire type 冲突时按字段降级解码仍保留爆单计划', async () => {
+    const { loadProto, types } = require('../dist/utils/proto');
+    const network = require('../dist/utils/network');
+    const transport = require('../dist/services/restaurant/transport');
+    const model = require('../dist/services/restaurant/model');
+    await loadProto();
+
+    const ActivityContent = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityContent');
+    const ActivityBodyGrowthFund = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityBodyGrowthFund');
+    const GrowthFundGroupView = types.ActivityListReply.root.lookupType('gamepb.activitypb.GrowthFundGroupView');
+
+    const groupBytes = GrowthFundGroupView.encode({
+        group_id: 1,
+        unlocked: true,
+        level: 6,
+        has_claimable_reward: true,
+        tiers: [{
+            tier_id: 6,
+            group_id: 1,
+            state: 2,
+            reached: true,
+            claimable: true,
+            reward: [{ id: 1036, count: 30 }],
+        }],
+    }).finish();
+
+    // 场景 A：field 9 (anim_played_tiers) 实际为 packed int32（首字节 6 -> wire type 6），且 field 11 (offers) 子字段 1 为 string（含 'f'=0x66 -> wire type 6）
+    const fundWriter = protobuf.Writer.create();
+    fundWriter.uint32((1 << 3) | 0).bool(true);
+    fundWriter.uint32((4 << 3) | 0).int64(320);
+    fundWriter.uint32((5 << 3) | 0).int32(6);
+    fundWriter.uint32((8 << 3) | 0).int64(1036);
+    fundWriter.uint32((9 << 3) | 2).bytes(Buffer.from([6, 7, 8]));
+    fundWriter.uint32((10 << 3) | 2).bytes(groupBytes);
+    const badOffer = protobuf.Writer.create().uint32((1 << 3) | 2).string('fund_offer_1').finish();
+    fundWriter.uint32((11 << 3) | 2).bytes(badOffer);
+    const fundBytes = fundWriter.finish();
+
+    assert.throws(() => ActivityBodyGrowthFund.decode(fundBytes), /invalid wire type 6/);
+
+    const passEntry = protobuf.Writer.create();
+    passEntry.uint32((1 << 3) | 2).bytes(ActivityContent.encode({ activity_id: 222, name: '爆单计划' }).finish());
+    passEntry.uint32((122 << 3) | 2).bytes(fundBytes);
+
+    const replyWriter = protobuf.Writer.create();
+    replyWriter.uint32((1 << 3) | 2).bytes(passEntry.finish());
+    const rawBody = replyWriter.finish();
+
+    assert.throws(() => types.ActivityListReply.decode(rawBody), /invalid wire type 6/);
+
+    const originalSend = network.sendMsgAsync;
+    network.sendMsgAsync = async () => ({ body: rawBody });
+    try {
+        const decoded = await transport.rpc('activityList', { game_scene_id: 3 });
+        const mapped = model.mapRestaurantActivities(decoded);
+        assert.equal(mapped.battlePass?.activityId, 222);
+        assert.equal(mapped.battlePass?.unlocked, true);
+        assert.equal(mapped.battlePass?.level, 6);
+        assert.equal(mapped.battlePass?.score, 320);
+        assert.equal(mapped.battlePass?.groups.length, 1);
+        assert.equal(mapped.battlePass?.groups[0].groupId, 1);
+        assert.equal(mapped.battlePass?.tiers.length, 1);
+        assert.equal(mapped.battlePass?.tiers[0].tierId, 6);
+        assert.equal(mapped.battlePass?.tiers[0].canClaim, true);
+        assert.equal(mapped.battlePass?.tiers[0].freeRewards[0].amount, 30);
+        assert.equal(mapped.battlePass?.claimableCount, 1);
+    } finally {
+        network.sendMsgAsync = originalSend;
+    }
+
+    // 场景 B：GrowthFundGroupView / GrowthFundTierView 内部字段类型漂移时，仍保留同组有效档位字段
+    const driftedTier = protobuf.Writer.create()
+        .uint32((1 << 3) | 0).int32(7)
+        .uint32((4 << 3) | 0).int32(2)
+        .uint32((8 << 3) | 0).int32(2)
+        .uint32((9 << 3) | 0).bool(true)
+        .uint32((10 << 3) | 0).bool(true)
+        // 模拟字段 6 (free_claimed) 变成 length-delimited 含 'f'(0x66)
+        .uint32((6 << 3) | 2).string('f')
+        .finish();
+    const driftedGroup = protobuf.Writer.create()
+        .uint32((1 << 3) | 0).int32(2)
+        .uint32((2 << 3) | 0).bool(false)
+        .uint32((3 << 3) | 2).bytes(driftedTier)
+        .uint32((4 << 3) | 0).int32(7)
+        .finish();
+    const driftedFund = protobuf.Writer.create()
+        .uint32((5 << 3) | 0).int32(7)
+        .uint32((10 << 3) | 2).bytes(driftedGroup)
+        .finish();
+    assert.throws(() => ActivityBodyGrowthFund.decode(driftedFund), /invalid wire type 6/);
+
+    const driftedReply = protobuf.Writer.create()
+        .uint32((1 << 3) | 2).bytes(
+            protobuf.Writer.create()
+                .uint32((1 << 3) | 2).bytes(ActivityContent.encode({ activity_id: 223, name: '爆单计划' }).finish())
+                .uint32((122 << 3) | 2).bytes(driftedFund)
+                .finish(),
+        )
+        .finish();
+    network.sendMsgAsync = async () => ({ body: driftedReply });
+    try {
+        const decoded = await transport.rpc('activityList', { game_scene_id: 3 });
+        const mapped = model.mapRestaurantActivities(decoded);
+        assert.equal(mapped.battlePass?.activityId, 223);
+        assert.equal(mapped.battlePass?.level, 7);
+        assert.equal(mapped.battlePass?.tiers.length, 1);
+        assert.equal(mapped.battlePass?.tiers[0].tierId, 7);
+        assert.equal(mapped.battlePass?.tiers[0].groupId, 2);
+        assert.equal(mapped.battlePass?.tiers[0].serverClaimable, true);
+        assert.equal(mapped.battlePass?.tiers[0].canClaim, false, '未解锁的进阶组即使服务端标记可领也不能误判');
+    } finally {
+        network.sendMsgAsync = originalSend;
+    }
+});
+
+test('core/src/proto/milk-tea.proto GrowthFundPendingGift.gift_id 为 string，子字段 122 含 f12 实机形态时直接正常解码不降级', async () => {
+    const { loadProto, types } = require('../dist/utils/proto');
+    await loadProto();
+    const ActivityBodyGrowthFund = types.ActivityListReply.root.lookupType('gamepb.activitypb.ActivityBodyGrowthFund');
+
+    // 复现实机日志形态：f12:w2:msg(1:2,5:0,6:2,7:0,8:0,9:0,len=57)，其中 f1 含 'f'(0x66 -> wire type 6)
+    const pendingGiftBytes = protobuf.Writer.create()
+        .uint32((1 << 3) | 2).string('gift_6f1234567890abcdef1234567890')
+        .uint32((5 << 3) | 0).int64(1798650000)
+        .uint32((6 << 3) | 2).string('note')
+        .uint32((7 << 3) | 0).int32(1)
+        .uint32((8 << 3) | 0).int32(1)
+        .uint32((9 << 3) | 0).int64(1220537209)
+        .finish();
+    const fundBytes = protobuf.Writer.create()
+        .uint32((1 << 3) | 0).bool(true)
+        .uint32((5 << 3) | 0).int32(8)
+        .uint32((12 << 3) | 2).bytes(pendingGiftBytes)
+        .finish();
+
+    const decoded = ActivityBodyGrowthFund.decode(fundBytes);
+    assert.equal(decoded.level, 8);
+    assert.equal(decoded.pending_gifts.length, 1);
+    assert.equal(decoded.pending_gifts[0].gift_id, 'gift_6f1234567890abcdef1234567890');
+    assert.equal(Number(decoded.pending_gifts[0].confirm_deadline_at), 1798650000);
+    assert.equal(decoded.pending_gifts[0].gift_rule_id, 1);
+    assert.equal(decoded.pending_gifts[0].state, 1);
+    assert.equal(Number(decoded.pending_gifts[0].receiver_gid), 1220537209);
+});
+
+test('MutantEffect 配置引用的雪乡图标资源 core/src/gameConfig/seed_images_named/mutant/snowSkin.png 存在', () => {
+    const fs = require('node:fs');
+    const mutantDir = path.join(__dirname, '../src/gameConfig/seed_images_named/mutant');
+    assert.equal(fs.existsSync(path.join(mutantDir, 'snowSkin.png')), true);
+});
+
+test('餐厅活动只在新开的开业大吉与爆单计划页签读取', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const stateSource = fs.readFileSync(path.join(__dirname, '../src/services/restaurant/state.ts'), 'utf8');
+    assert.match(stateSource, /const needActivities = view === 'activity' \|\| view === 'opening' \|\| view === 'battlePass'/);
+    assert.match(stateSource, /virtualItems: \[\], allItems: \[\]/);
+});
+test('core/src/proto/restaurantpb.proto 与 core/src/proto/itempb.proto 包含餐厅外卖道具与服务协议', () => {
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const restaurant = fs.readFileSync(path.join(__dirname, '../src/proto/restaurantpb.proto'), 'utf8');
+    const item = fs.readFileSync(path.join(__dirname, '../src/proto/itempb.proto'), 'utf8');
+    assert.match(restaurant, /RestaurantItemUseResult/);
+    assert.match(item, /UseTakeoutReply/);
+});
+
+test('core/src/services/restaurant/transport.ts activityOperate 回包 data 含 122 冲突时降级解码仍保留领取奖励', async () => {
+    const { loadProto, types } = require('../dist/utils/proto');
+    const network = require('../dist/utils/network');
+    const transport = require('../dist/services/restaurant/transport');
+    await loadProto();
+
+    const ClaimGrowthFundRsp = types.ActivityOperateReply.root.lookupType('gamepb.activitypb.ClaimGrowthFundRsp');
+    const badFund = protobuf.Writer.create()
+        .uint32((5 << 3) | 0).int32(6)
+        .uint32((9 << 3) | 2).bytes(Buffer.from([6, 7, 8]))
+        .finish();
+    const badActivityData = protobuf.Writer.create()
+        .uint32((122 << 3) | 2).bytes(badFund)
+        .finish();
+    const rawOperateReply = protobuf.Writer.create()
+        .uint32((1 << 3) | 0).int64(222)
+        .uint32((2 << 3) | 0).int64(76)
+        .uint32((3 << 3) | 2).bytes(badActivityData)
+        .uint32((176 << 3) | 2).bytes(ClaimGrowthFundRsp.encode({
+            claimed_tier_ids: [4],
+            awards: [{ id: 1036, count: 50 }],
+        }).finish())
+        .finish();
+
+    assert.throws(() => types.ActivityOperateReply.decode(rawOperateReply), /invalid wire type 6/);
+
+    const originalSend = network.sendMsgAsync;
+    network.sendMsgAsync = async () => ({ body: rawOperateReply });
+    try {
+        const decoded = await transport.rpc('activityOperate', { activity_id: 222, operate_type: 76 });
+        assert.equal(Number(decoded.activity_id), 222);
+        assert.equal(Number(decoded.growth_fund_claim?.awards?.[0]?.id), 1036);
+        assert.equal(Number(decoded.growth_fund_claim?.awards?.[0]?.count), 50);
+        assert.equal(Number(decoded.data?.growth_fund?.level), 6);
+    } finally {
+        network.sendMsgAsync = originalSend;
+    }
 });

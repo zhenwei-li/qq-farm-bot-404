@@ -69,6 +69,18 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
 
     // 餐厅玩法（restaurantpb）：状态与手动操作都走当前账号的网关连接。
     app.get('/api/restaurant', withAccount((accountId: string, req: Request) => ctx.provider.getRestaurantState(accountId, String(req.query.view || 'overview'))));
+    app.get('/api/restaurant/career', withAccount((accountId: string) => ctx.provider.getRestaurantCareer(accountId)));
+    app.get('/api/restaurant/bag', withAccount((accountId: string) => ctx.provider.getRestaurantBag(accountId)));
+    app.get('/api/restaurant/tasks', withAccount((accountId: string) => ctx.provider.getRestaurantTasks(accountId)));
+    app.get('/api/restaurant/automation-report', withAccount((id: string) => ctx.provider.getRestaurantAutomationReport(id)));
+    app.get('/api/restaurant/automation-preview', withAccount((id: string) => ctx.provider.previewRestaurantAutomation(id)));
+    app.post('/api/restaurant/automation-review', withAccount((id: string, req: Request) => {
+        if (typeof req.body?.id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.body.id))
+            throw Object.assign(Error('核对记录无效'), { code: 'INVALID_ARGUMENT' });
+        return ctx.provider.reviewRestaurantAutomation(id, req.body.id);
+    }));
+    app.post('/api/restaurant/run-automation', withAccount((accountId: string, req: Request) =>
+        ctx.provider.runRestaurantAutomation(accountId, req.body?.automation ?? req.body ?? {}, { manual: true })));
     app.post('/api/restaurant/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateRestaurant(accountId, String(req.params.action), req.body)));
 
     // 牧场拜访黑名单：非好友（服务端拒绝拜访）等不再巡查与展示。

@@ -1065,7 +1065,7 @@ export interface RanchLabAutoStatus {
   configured: boolean
   enabled: boolean
   paused: boolean
-  status: 'off' | 'active' | 'disabled' | 'goal_complete' | 'waiting_reset' | string
+  status: 'off' | 'active' | 'disabled' | 'goal_complete' | 'waiting_reset' | 'inactive' | string
   label: string
   pausedUntilMs: number | null
   resetAtMs: number | null
@@ -1242,7 +1242,7 @@ export interface RanchState {
   mall: { slotType: number, goods: ReturnType<typeof mapCanGood>[] } | null
   /** 沙漏秒数：未下发时为 null，页面据此决定要不要显示加速入口。 */
   hourglassSeconds: number | null
-  /** 牧场生涯统计，只有 overview 视图会带。 */
+  /** 牧场生涯统计，只有 animals 视图会带。 */
   career: RanchCareer | null
   tasks: ReturnType<typeof mapTask>[] | null
   book: ReturnType<typeof mapBook>
@@ -1457,12 +1457,24 @@ export function describeOperateResult(data: Record<string, any> | null | undefin
 }
 
 /** 页面发起一次报价确认流程时携带的意图；note 用于解释不可逆后果，不编造规则。 */
+export interface RanchRequestTarget {
+  name: string
+  avatarUrl?: string
+  subtitle?: string
+  badge?: string
+  badgeTone?: 'primary' | 'amber' | 'emerald' | 'sky' | 'danger' | 'muted'
+}
+
 export interface RanchRequest {
   action: RanchAction
   input: Record<string, any>
   title: string
   note?: string
   danger?: boolean
+  eyebrow?: string
+  icon?: string
+  tone?: 'primary' | 'danger' | 'success' | 'amber' | 'sky'
+  target?: RanchRequestTarget
 }
 
 /** 免报价的直投请求：喂养 / 催产 / 收获 / 清理 / 帮好友生产走这条路。 */
@@ -1541,7 +1553,7 @@ export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: stri
   { key: 'ranch_friend_clean', label: '自动清理好友栏舍', desc: '清理好友栏舍的蚊子、便便', group: 'friend' },
   { key: 'ranch_friend_mosquito', label: '自动放蚊子', desc: '向好友栏舍投放蚊子', group: 'friend' },
   { key: 'ranch_task', label: '自动领取牧场任务', desc: '领取已完成的牧场任务奖励', group: 'reward' },
-  { key: 'ranch_illustrated', label: '自动领取图鉴奖励', desc: '动物成熟腾栏后顺带核对普通与巨大图鉴，只领已达标的奖励', group: 'reward' },
+  { key: 'ranch_illustrated', label: '自动领取图鉴奖励', desc: '动物成熟腾栏后顺带核对普通、巨大与闪耀图鉴，只领已达标的奖励', group: 'reward' },
   { key: 'ranch_share', label: '自动领取每日分享', desc: '上报分享并领取每日首次分享礼包', group: 'reward' },
   { key: 'ranch_daily_benefit', label: '自动领取每日福利', desc: '领取牧场商店每日免费福利，每天一次', group: 'reward' },
 ]

@@ -198,7 +198,7 @@ test('旧配置兼容三个新字段默认值、范围钳制与保守延迟', ()
 test('普通断线按保守延迟排程，到点换新 Code 并启动 Worker；缺失 wasLoginReady 向后兼容', async t => {
     const h = createHarness({ randomValue: 0.5 });
     t.after(h.cleanup);
-    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'heartbeat_timeout' }), true);
+    assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'ws_close' }), true);
     assert.equal(h.service.getStatus('1').lastReason, 'disconnect');
     assert.equal(h.scheduler.getDelay('relogin_1'), 13 * MINUTE);
     assert.equal(h.issued.length, 0);

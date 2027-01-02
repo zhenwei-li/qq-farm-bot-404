@@ -5,6 +5,7 @@ const { currentRound, stopOnGatewayYield } = require('./round');
 const { readSnapshot } = require('./state');
 const model = require('./model');
 const { activeStudyTaskTargets, isBotAvatarUrl } = require('./study-targets');
+const { getCachedRestaurantFriends } = require('./friend-roster');
 const { log, logWarn } = require('../../utils/utils');
 
 /**
@@ -36,6 +37,8 @@ const LABELS: Record<string, string> = {
     hire: '雇佣员工',
     changeStaffJob: '调整员工岗位',
     rebalanceStaffJobs: '按灶台配比调整员工岗位',
+    previewDismissStaff: '预览解雇员工',
+    dismissStaff: '解雇员工',
     cleanTrash: '清理餐厅垃圾',
     cleanSocialItems: '清理餐厅社交物品',
     processOrders: '处理餐厅订单',
@@ -47,6 +50,7 @@ const LABELS: Record<string, string> = {
     visitFriend: '查看好友餐厅',
     previewLayout: '预览装修布局',
     saveLayout: '保存装修布局',
+    upgradeFurniture: '升级餐厅设施',
     buyMallGoods: '购买餐厅商城商品',
     claimOpeningTask: '领取开业大吉任务奖励',
     claimOpeningTier: '领取开业大吉阶段奖励',
@@ -56,6 +60,36 @@ const LABELS: Record<string, string> = {
     claimDailyReward: '领取每日活跃度礼包',
     useItem: '使用餐厅道具',
 };
+
+const RESTAURANT_LEDGER_ACTIONS = new Set([
+    'restock', 'replaceDish', 'research', 'trial', 'revealRecipe', 'hire', 'changeStaffJob', 'rebalanceStaffJobs',
+    'dismissStaff', 'resign', 'claimWage', 'cleanTrash', 'cleanSocialItems', 'processOrders', 'claimTask',
+    'dispatchStudy', 'recallStudy', 'payStudyTuition', 'saveLayout', 'upgradeFurniture', 'buyMallGoods',
+    'claimOpeningTask', 'claimOpeningTier', 'claimOpeningAll', 'claimBattlePass', 'claimBattlePassAll',
+    'claimDailyReward', 'useItem',
+]);
+
+// 这些动作的回包/后续到账可能包含美食金币等奖励；仓库若出现未拆分的正向余量，
+// 应优先归到对应动作（任务奖励、活动奖励等），不能一律断言为餐厅经营收入。
+const RESTAURANT_REWARD_ACTIONS = new Set([
+    'claimTask', 'claimDailyReward', 'claimWage', 'resign', 'dismissStaff',
+    'cleanTrash', 'cleanSocialItems', 'processOrders', 'buyMallGoods',
+    'claimOpeningTask', 'claimOpeningTier', 'claimOpeningAll', 'claimBattlePass', 'claimBattlePassAll', 'useItem',
+]);
+
+function ledgerItemRows(list: any[]): Array<{ id: number, name: string, count: number }> {
+    const rows = new Map<number, { id: number, name: string, count: number }>();
+    for (const item of Array.isArray(list) ? list : []) {
+        const id = model.num(item?.itemId ?? item?.id);
+        const amount = Math.abs(model.num(item?.amount ?? item?.count));
+        if (!id || !amount) continue;
+        const name = model.str(item?.name) || model.itemName(id);
+        const prev = rows.get(id);
+        if (prev) prev.count += amount;
+        else rows.set(id, { id, name, count: amount });
+    }
+    return Array.from(rows.values());
+}
 
 function intValue(value: any, label: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
     const n = Number(value);
@@ -80,6 +114,8 @@ function errorCode(cause: any): number {
 
 function isBotFriendGid(gid: string): boolean {
     try {
+        const cached = getCachedRestaurantFriends().find((f: any) => String(f?.gid || '') === gid);
+        if (cached) return Number(cached.hostType || 0) > 0 || isBotAvatarUrl(cached.avatarUrl);
         const match = model.mapFriends().find((f: any) => String(f?.gid || '') === gid);
         return Boolean(match && isBotAvatarUrl(match.avatarUrl));
     } catch {
@@ -118,6 +154,15 @@ function mergeRewards(list: any[]): any[] {
 
 function snapshotCosts(reply: any): any[] {
     return model.mapItemChanges(Array.isArray(reply?.costs) ? reply.costs : reply?.cost ? [reply.cost] : []);
+}
+
+/** RestockDish 回包未携带 costs 时，按菜品单份成本 × 实际增加的库存估算消耗。 */
+function estimatedRestockCosts(dishId: number, added: number): any[] {
+    const unitCost = model.num(model.dishInfo(dishId).cost);
+    if (!Number.isFinite(unitCost) || unitCost <= 0 || !Number.isFinite(added) || added <= 0) return [];
+    const amount = Math.floor(unitCost * added);
+    if (amount <= 0) return [];
+    return [{ itemId: 1034, name: model.itemName(1034), amount, amountText: String(amount), icon: model.itemIcon(1034) }];
 }
 
 function costText(costs: any[]): string {
@@ -215,7 +260,11 @@ async function operate(action: string, input: any = {}): Promise<any> {
         let recipeHint: any = null;
         let trialResult: any = null;
         let previewResign: any = null;
+        let previewDismissStaff: any = null;
         let trustCheck: any = null;
+        let restockResult: any = null;
+        let furniture: any = null;
+        let scoreChange: any = null;
 
         switch (action) {
         case 'create': {
@@ -265,7 +314,8 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const option = intValue(payload.option ?? 1, '互动选项', 1, 9);
             const reply = await rpc('trustCheckStart', { employment_id: employmentId, option }, true);
             trustCheck = model.mapTrustCheck(reply?.trust_check);
-            notice = trustCheck ? `已发起互动（选项 ${option}）` : '互动已发起';
+            const senderLabel = option === 1 ? '认真工作' : option === 2 ? '划水摸鱼' : '';
+            notice = trustCheck ? (senderLabel ? `已发起互动：${senderLabel}` : '已发起互动') : '互动已发起';
             event = 'restaurant_trust_check';
             completed = 1;
             break;
@@ -276,7 +326,8 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const option = intValue(payload.option ?? 1, '互动选项', 1, 9);
             const reply = await rpc('trustCheckDecide', { employment_id: employmentId, check_id: checkId, option }, true);
             trustCheck = model.mapTrustCheck(reply?.trust_check);
-            notice = `已回应互动（选项 ${option}）`;
+            const receiverLabel = option === 1 ? '信任该员工' : option === 2 ? '检查该员工' : '';
+            notice = receiverLabel ? `已回应互动：${receiverLabel}` : '已回应互动';
             event = 'restaurant_trust_check';
             completed = 1;
             break;
@@ -315,6 +366,15 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const restaurant = raw?.restaurant;
             const slots = model.mapSlots(restaurant?.dish_slots);
             if (!slots.length) throw error('RESTAURANT_NO_SLOTS', '未读取到菜品槽位');
+            const findRestockedSlot = (reply: any, targetSlotId: number, targetDishId: number, beforeStock: number, fallbackMax: number) => {
+                const matched = (reply?.slots || []).find((row: any) =>
+                    Number(row.slot_id) === targetSlotId && Number(row.dish_id) === targetDishId);
+                if (!matched) return null;
+                const afterStock = model.num(matched.remaining);
+                const afterMaxStock = model.num(matched.capacity) || fallbackMax;
+                const added = afterStock - beforeStock;
+                return { afterStock, afterMaxStock, added };
+            };
             const all = payload.all === true;
             if (all) {
                 const targets = slots.filter(s => s.active && s.dishId > 0 && s.maxStock > 0 && s.stock < s.maxStock);
@@ -328,7 +388,13 @@ async function operate(action: string, input: any = {}): Promise<any> {
                         const reply = await rpc('restock', {
                             slot: { slot_id: target.slotId, dish_id: target.dishId, count },
                         }, true);
-                        costs = mergeRewards([...costs, ...snapshotCosts(reply)]);
+                        const confirmed = findRestockedSlot(reply, target.slotId, target.dishId, target.stock, target.maxStock);
+                        if (!confirmed || confirmed.added <= 0) {
+                            failures.push(`${target.dishName || `槽位 ${target.slotId}`}：补货后库存未确认`);
+                            continue;
+                        }
+                        const replyCosts = snapshotCosts(reply);
+                        costs = mergeRewards([...costs, ...(replyCosts.length ? replyCosts : estimatedRestockCosts(target.dishId, confirmed.added))]);
                         done += 1;
                     } catch (cause: any) {
                         failures.push(`${target.dishName || `槽位 ${target.slotId}`}：${cause?.message || cause}`);
@@ -336,7 +402,8 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 }
                 if (!done) throw error('RESTAURANT_RESTOCK_FAILED', failures[0] || '补货失败');
                 completed = done;
-                notice = `已一键补货 ${done} 个菜品槽位${costs.length ? `，消耗 ${costText(costs)}` : ''}${failures.length ? `；${failures.length} 个失败：${failures.join('；')}` : ''}`;
+                const freeAll = !costs.length && targets.every(t => model.num(model.dishInfo(t.dishId).cost) === 0);
+                notice = `已一键补货 ${done} 个菜品槽位${costs.length ? `，消耗 ${costText(costs)}` : freeAll ? '，所选菜品成本为 0，无需消耗美食金币' : ''}${failures.length ? `；${failures.length} 个失败：${failures.join('；')}` : ''}`;
                 event = 'restaurant_restock';
                 break;
             }
@@ -352,18 +419,33 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 ? remaining : intValue(payload.count, '补货数量', 1, remaining);
             const count = Math.min(requested, remaining);
             const reply = await rpc('restock', { slot: { slot_id: slot.slotId, dish_id: slot.dishId, count } }, true);
-            const increased = (reply.slots || []).some((row: any) =>
-                Number(row.slot_id) === slotId && Number(row.dish_id) === slot.dishId && Number(row.remaining) > slot.stock);
-            if (!increased) throw Object.assign(error('RESTAURANT_STOCK_UNKNOWN', '补货后库存未确认，请核对'), { outcomeUnknown: true });
+            const confirmed = findRestockedSlot(reply, slotId, slot.dishId, slot.stock, slot.maxStock);
+            if (!confirmed || confirmed.added <= 0)
+                throw Object.assign(error('RESTAURANT_STOCK_UNKNOWN', '补货后库存未确认，请核对'), { outcomeUnknown: true });
             costs = snapshotCosts(reply);
-            completed = count;
-            notice = `已为 ${slot.dishName} 补货 ${count} 份${costs.length ? `，消耗 ${costText(costs)}` : ''}`;
+            if (!costs.length) costs = estimatedRestockCosts(slot.dishId, confirmed.added);
+            completed = confirmed.added;
+            restockResult = {
+                slotId,
+                dishId: slot.dishId,
+                requested: count,
+                added: confirmed.added,
+                beforeStock: slot.stock,
+                afterStock: confirmed.afterStock,
+                maxStock: confirmed.afterMaxStock,
+                full: confirmed.afterMaxStock > 0 && confirmed.afterStock >= confirmed.afterMaxStock,
+            };
+            const stockNote = confirmed.afterMaxStock > 0 ? `（当前 ${confirmed.afterStock}/${confirmed.afterMaxStock}）` : '';
+            const partialNote = confirmed.added < count ? `（请求 ${count} 份）` : '';
+            const freeDish = !costs.length && confirmed.added > 0 && model.num(model.dishInfo(slot.dishId).cost) === 0;
+            notice = `已为 ${slot.dishName} 补货 ${confirmed.added} 份${partialNote}${stockNote}${costs.length ? `，消耗 ${costText(costs)}` : freeDish ? '，该菜品成本为 0，无需消耗美食金币' : ''}`;
             event = 'restaurant_restock';
             break;
         }
         case 'replaceDish': {
             const slotId = intValue(payload.slotId ?? payload.slot_id, '槽位', 1, 99);
             const dishId = intValue(payload.dishId ?? payload.dish_id, '菜品', 1);
+            let previousSlot: any = null;
             if (payload.expectedDishId !== undefined) {
                 const { AUTO_STOCK_SWAP, lowestPriceSlot } = require('./auto-dishes');
                 const expected = payload[AUTO_STOCK_SWAP];
@@ -375,12 +457,27 @@ async function operate(action: string, input: any = {}): Promise<any> {
                     slots.some((s: any) => s.active && s.dishId === dishId) ||
                     lowestPriceSlot(slots, slot.kind)?.slotId !== slotId)
                     throw error('RESTAURANT_SLOT_CHANGED', '菜品或库存已变化，跳过本次换菜');
+                previousSlot = slot;
+            } else {
+                try {
+                    const slots = model.mapSlots((await rpc('get'))?.restaurant?.dish_slots);
+                    previousSlot = slots.find((s: any) => s.slotId === slotId) || null;
+                } catch { /* 流水估算失败不影响正常换菜 */ }
             }
             const replaced = await rpc('replaceDish', { slot_id: slotId, dish_id: dishId }, true);
             if (payload.expectedDishId !== undefined && (Number(replaced?.slot?.slot_id) !== slotId || Number(replaced?.slot?.dish_id) !== dishId))
                 throw Object.assign(error('RESTAURANT_UNCONFIRMED', '上架后的菜品未确认，请核对'), { outcomeUnknown: true });
             const dish = model.dishInfo(dishId);
-            notice = `槽位 ${slotId} 已上架 ${dish.name}${dish.level ? `（Lv.${dish.level}）` : ''}`;
+            let refund = 0;
+            if (previousSlot && previousSlot.stock > 0 && previousSlot.dishId > 0) {
+                const oldDish = model.dishInfo(previousSlot.dishId);
+                const unitCost = model.num(oldDish.cost);
+                if (unitCost > 0) refund = Math.floor(previousSlot.stock * unitCost);
+            }
+            if (refund > 0) {
+                rewards = mergeRewards([{ itemId: 1034, name: model.itemName(1034), amount: refund, amountText: String(refund), icon: model.itemIcon(1034) }]);
+            }
+            notice = `槽位 ${slotId} 已上架 ${dish.name}${dish.level ? `（Lv.${dish.level}）` : ''}${refund > 0 ? `，返还美食金币 ×${refund}` : ''}`;
             event = 'restaurant_replaceDish';
             completed = 1;
             break;
@@ -406,7 +503,10 @@ async function operate(action: string, input: any = {}): Promise<any> {
             if (!ingredientIds.length) throw error('RESTAURANT_INVALID_INPUT', '请填写食材 ID');
             const reply = await rpc('trial', { dish_id: recipeId, ingredient_ids: ingredientIds }, true);
             const matched = !!reply.matched;
-            trialResult = { recipeId, matched, slots: reply.slots || [], researchCost: reply.research_cost || null };
+            const researchCost = reply.research_cost
+                ? { id: model.num(reply.research_cost.id), count: model.num(reply.research_cost.count) }
+                : null;
+            trialResult = { recipeId, matched, slots: reply.slots || [], researchCost };
             const slotsText = (reply.slots || []).map((s: any) => `${model.itemName(model.num(s.ingredient_id))}${s.match ? '✓' : '✗'}`).join('、');
             notice = `${model.dishName(recipeId)} 试做${matched ? '成功，配方匹配' : '未匹配'}${slotsText ? `（${slotsText}）` : ''}`;
             rewards = reply.trial_progress ? [{ failCount: model.num(reply.trial_progress.fail_count), canReveal: !!reply.trial_progress.can_reveal }] as any : [];
@@ -451,16 +551,27 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 }
             }
             if (policy) await staffAuto.verifyOffer(target, policy, rpc);
+            else await staffAuto.verifyManualHire(target, rpc);
             const reply = await rpc('hire', { targets: [target] }, true);
             if (policy) staffAuto.confirmHire(target, reply, policy);
             else if (source === 1) {
                 try { staffAuto.recordManualHire(target, reply); }
                 catch { /* Recording an optional price reference must not invalidate a manual hire. */ }
             }
-            costs = reply.total_cost ? model.mapItemChanges([reply.total_cost]) : [];
-            const result = (reply.results || [])[0];
-            if (result && model.num(result.code) > 0) throw error('RESTAURANT_HIRE_FAILED', `雇佣失败（错误码 ${model.num(result.code)}）`);
+            costs = reply?.total_cost ? model.mapItemChanges([reply.total_cost]) : [];
+            const results = Array.isArray(reply?.results) ? reply.results : [];
+            if (!results.length) {
+                throw error('RESTAURANT_HIRE_FAILED', '雇佣未确认：服务端未返回雇佣结果');
+            }
+            const result = results[0];
+            const resultCode = model.num(result?.code);
+            if (resultCode !== 0) {
+                throw error('RESTAURANT_HIRE_FAILED', `雇佣失败（错误码 ${resultCode}）`);
+            }
             const staff = result?.staff;
+            if (!staff || (!staffAuto.employmentId(staff.staff_id) && !staffAuto.employmentId(staff.employment_id))) {
+                throw error('RESTAURANT_HIRE_FAILED', '雇佣未确认：服务端未返回有效员工信息');
+            }
             const name = model.str(staff?.profile?.name) || (staffCfgId > 0 ? `员工 ${staffCfgId}` : `好友 ${targetId}`);
             notice = `已雇佣 ${name}（${model.roleName(role)}）${costs.length ? `，消耗 ${costText(costs)}` : ''}`;
             event = 'restaurant_hire';
@@ -476,9 +587,47 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const before = await staffAuto.verifyStaffJobChange(staffId, job, policy, rpc);
             const reply = await rpc('changeStaffJob', { employment_id: staffId, job }, true);
             const updated = staffAuto.confirmStaffJobChange(staffId, job, reply);
+            if (!policy) {
+                try { staffAuto.clearSeatLocksOnManualDismiss(0); } catch { /* ignore */ }
+            }
             const name = model.str(updated?.profile?.name) || model.str(before.staff?.profile?.name) || `员工 ${staffId}`;
             notice = `已将 ${name} 从${model.roleName(before.from)}调整为${model.roleName(job)}`;
             event = 'restaurant_change_staff_job';
+            completed = 1;
+            break;
+        }
+        case 'previewDismissStaff': {
+            const staffAuto = require('./auto-staff');
+            const staffId = staffAuto.employmentId(payload.employmentId ?? payload.employment_id);
+            if (!staffId) throw error('RESTAURANT_INVALID_INPUT', '员工雇佣编号无效');
+            const reply = await rpc('previewDismissStaff', { employment_id: staffId }, true);
+            const refund = model.num(reply?.refund);
+            previewDismissStaff = { employmentId: staffId, refund };
+            notice = refund > 0 ? `提前解雇预计返还美食金币 ×${refund}` : '提前解雇预计无美食金币返还';
+            return { status: 'confirmed', previewDismissStaff, notice, refreshRequired: false, completed: 1 };
+        }
+        case 'dismissStaff': {
+            const staffAuto = require('./auto-staff');
+            const policy = payload[staffAuto.AUTO_STAFF];
+            const staffId = staffAuto.employmentId(payload.employmentId ?? payload.employment_id);
+            if (!staffId) throw error('RESTAURANT_INVALID_INPUT', '员工雇佣编号无效');
+            let staffName = '';
+            if (policy) {
+                const before = await staffAuto.verifyDismissStaff(staffId, policy, rpc);
+                staffName = model.str(before?.staff?.profile?.name);
+            }
+            const reply = await rpc('dismissStaff', { employment_id: staffId }, true);
+            if (policy) staffAuto.confirmDismissStaff(staffId, reply, policy);
+            else {
+                try { staffAuto.clearSeatLocksOnManualDismiss(Number(payload.role || 0)); }
+                catch { /* 清理本地席位冷却失败不影响手动解雇结果 */ }
+            }
+            rewards = reply?.refund && model.num(reply.refund.id) > 0 && model.num(reply.refund.count) > 0
+                ? model.mapItemChanges([reply.refund])
+                : [];
+            const displayName = staffName || String(payload.name || '').trim() || `#${staffId}`;
+            notice = `已解雇员工 ${displayName}${rewards.length ? `，返还 ${rewards.map((r: any) => `${r.name} ×${r.amount}`).join('、')}` : ''}`;
+            event = 'restaurant_dismiss_staff';
             completed = 1;
             break;
         }
@@ -539,6 +688,9 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 }
             }
             if (!completed) throw error('RESTAURANT_STAFF_REBALANCE_FAILED', failures[0] || '员工岗位调整失败');
+            if (!policy) {
+                try { staffAuto.clearSeatLocksOnManualDismiss(0); } catch { /* ignore */ }
+            }
             notice = details.length === 1 ? details[0] : `已调整 ${completed} 名员工岗位：${details.join('；')}`;
             if (failures.length) notice += `；${failures.length} 项失败：${failures.join('；')}`;
             event = 'restaurant_rebalance_staff';
@@ -593,6 +745,8 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const accepted = reply.accepted_orders || [];
             completed = accepted.filter((o: any) => model.num(o.place_id) === placeId && model.num(o.client_order_id) === clientOrderId).length;
             if (!completed) throw error('RESTAURANT_ORDER_REJECTED', reply.rejected_orders?.length ? '订单被拒绝' : '未确认接单');
+            costs = snapshotCosts(reply);
+            rewards = mergeRewards(model.mapItemChanges(reply?.rewards || []));
             notice = `已处理订单 ${completed} 单`;
             event = 'restaurant_processOrders';
             break;
@@ -614,7 +768,7 @@ async function operate(action: string, input: any = {}): Promise<any> {
         case 'claimTask': {
             const taskId = intValue(payload.taskId ?? payload.task_id ?? payload.id, '任务', 1);
             const reply = await rpc('claimTask', { id: taskId, do_shared: false }, true);
-            rewards = model.mapItemChanges(reply.items || []);
+            rewards = mergeRewards(model.mapItemChanges([...(reply.items || []), ...(reply.compensated_items || [])]));
             notice = `已领取任务奖励${rewards.length ? `：${rewards.map(r => `${r.name} ×${r.amount}`).join('、')}` : ''}`;
             event = 'restaurant_task_claim';
             completed = 1;
@@ -822,6 +976,48 @@ async function operate(action: string, input: any = {}): Promise<any> {
             completed = moved + normalized.removed;
             break;
         }
+        case 'upgradeFurniture': {
+            const instanceId = intValue(payload.instanceId ?? payload.instance_id, '家具实例', 1, 2147483647);
+            const reply = await rpc('upgradeFurniture', { instance_id: instanceId }, true);
+            const rawFurn = reply?.furniture;
+            const itemId = model.num(rawFurn?.item_id);
+            const level = model.num(rawFurn?.level);
+            const info = itemId > 0 ? model.furnitureInfo(itemId) : null;
+            const buffs = Array.isArray(rawFurn?.buffs)
+                ? rawFurn.buffs.map((b: any) => ({
+                    cfgId: model.num(b?.cfg_id),
+                    type: model.num(b?.type),
+                    effectValue: model.num(b?.effect_value),
+                }))
+                : [];
+            furniture = rawFurn ? {
+                instanceId: model.num(rawFurn.instance_id) || instanceId,
+                itemId,
+                furnitureCfgId: itemId,
+                level,
+                name: info?.name || `设施 #${instanceId}`,
+                furnitureType: info?.type || '',
+                furnitureTypeCode: model.num(info?.typeCode),
+                buffs,
+            } : null;
+            costs = snapshotCosts(reply);
+            const beforeScore = reply?.score_change?.before;
+            const afterScore = reply?.score_change?.after;
+            if (beforeScore || afterScore) {
+                scoreChange = {
+                    beforeTotal: model.num(beforeScore?.total_score),
+                    afterTotal: model.num(afterScore?.total_score),
+                    beforeDecorLevel: model.num(beforeScore?.decor_level),
+                    afterDecorLevel: model.num(afterScore?.decor_level),
+                };
+            }
+            const furnLabel = furniture?.furnitureType || furniture?.name || '餐厅设施';
+            const levelPart = level > 1 ? `：Lv.${level - 1} → Lv.${level}` : level > 0 ? `（Lv.${level}）` : '';
+            notice = `升级${furnLabel} #${instanceId}${levelPart}${costs.length ? `，消耗 ${costText(costs)}` : ''}`;
+            event = 'restaurant_upgrade_furniture';
+            completed = 1;
+            break;
+        }
         case 'buyMallGoods': {
             const goodsId = intValue(payload.goodsId ?? payload.goods_id ?? payload.productId ?? payload.product_id ?? payload.id, '商品', 1);
             let buyNum = intValue(payload.count ?? payload.buyNum ?? payload.buy_num ?? 1, '购买数量', 1, 999);
@@ -1021,6 +1217,7 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 logWarn('餐厅', `爆单计划 ${remainingClaimable.length} 档判为可领但领取回包没有奖励`, {
                     module: 'restaurant',
                     event: 'restaurant_battle_pass_empty_claim',
+                    result: 'warn',
                     fundUnlocked: battlePass.unlocked,
                     tiers: remainingClaimable.map((t: any) => ({
                         tierId: t.tierId,
@@ -1050,7 +1247,7 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 .filter((v: number, i: number, arr: number[]) => arr.indexOf(v) === i);
             if (!pointIds.length) throw error('RESTAURANT_INVALID_INPUT', '请选择要领取的活跃度档位');
             const reply = await rpc('claimDailyReward', { type, point_ids: pointIds }, true);
-            rewards = mergeRewards(model.mapItemChanges(reply?.items || []));
+            rewards = mergeRewards(model.mapItemChanges([...(reply?.items || []), ...(reply?.compensated_items || [])]));
             completed = pointIds.length;
             notice = `活跃度礼包已领取${rewards.length ? `，获得 ${rewards.map((r: any) => `${r.name} ×${r.amount}`).join('、')}` : ''}`;
             event = 'restaurant_daily_reward_claim';
@@ -1194,6 +1391,23 @@ async function operate(action: string, input: any = {}): Promise<any> {
             throw error('RESTAURANT_UNKNOWN_ACTION', `不支持的餐厅操作：${action}`);
         }
 
+        if (completed > 0 && RESTAURANT_LEDGER_ACTIONS.has(action)) {
+            try {
+                const { recordRestaurantOperation } = require('../operation-ledger');
+                const { applyRestaurantCurrencyDeltas, setRestaurantLedgerHint } = require('../currency-ledger');
+                const label = LABELS[action] || action;
+                const ledgerCosts = ledgerItemRows(costs);
+                const ledgerRewards = ledgerItemRows(rewards);
+                recordRestaurantOperation({ action, label, notice, completed, costs: ledgerCosts, rewards: ledgerRewards });
+                const accountId = String(process.env.FARM_ACCOUNT_ID || '');
+                const attribution = {
+                    key: `restaurant.${action}`, label, summary: label,
+                };
+                applyRestaurantCurrencyDeltas(accountId, ledgerCosts, ledgerRewards, attribution);
+                if (RESTAURANT_REWARD_ACTIONS.has(action)) setRestaurantLedgerHint(accountId, attribution);
+            } catch { /* 旁路流水写入失败不能影响餐厅动作结果 */ }
+        }
+
         let snapshot: any = null;
         // 自动化只消费动作回执。单步成功后不再逐次加载整套界面快照。
         if (!currentRound()) {
@@ -1216,7 +1430,11 @@ async function operate(action: string, input: any = {}): Promise<any> {
             recipeHint,
             trialResult,
             previewResign,
+            previewDismissStaff,
             trustCheck,
+            restockResult,
+            furniture,
+            scoreChange,
             visit,
         };
     });

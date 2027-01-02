@@ -15,7 +15,7 @@ const { formatSystemDateTime24 } = require('../../utils/utils');
 const { bindWxCredentialFromCode, peekWxCredentialOpenid } = require('../../services/wx-login/credential-binding');
 const { DEFAULT_WX_KICKOUT_RELOGIN } = require('../../services/wx-login/reconnect-config');
 const { readLedger } = require('../../services/currency-ledger');
-const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
+const { readFarmLedger, readRanchLedger, readRestaurantLedger } = require('../../services/operation-ledger');
 const { accountKey } = require('../../services/ledger-store');
 
 const {
@@ -388,7 +388,23 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     return res.status(400).json({ ok: false, error: error?.message || '钉钉 Webhook 地址格式无效' });
                 }
             }
+            if (channel) {
+                const { validatePushChannelConfig, normalizePushParams } = require('../../config/push-channels');
+                const saved = store.getOfflineReminder ? store.getOfflineReminder() : {};
+                const validationError = validatePushChannelConfig({
+                    ...(saved || {}),
+                    ...body,
+                    params: normalizePushParams({ ...(saved?.params || {}), ...(body.params || {}) }),
+                });
+                if (validationError) {
+                    return res.status(400).json({ ok: false, error: validationError });
+                }
+            }
             const data = store.setOfflineReminder ? store.setOfflineReminder(body) : {};
+            // 推送配置是全局配置，保存后需要同步给运行中的 Worker（商人到货巡查等判断）。
+            try {
+                ctx.provider?.broadcastConfig?.('');
+            } catch { /* Worker 同步失败不影响配置落盘 */ }
             res.json({ ok: true, data: data || {} });
         } catch (e: any) {
             handleApiError(res, e);
@@ -413,24 +429,27 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const senderName = String(cfg.senderName || '').trim();
             const recipientEmail = String(cfg.recipientEmail || '').trim();
             const emailContent = String(cfg.emailContent || '').trim();
+            const { validatePushChannelConfig, normalizePushParams, normalizePushFormat } = require('../../config/push-channels');
+            const params = normalizePushParams(cfg.params);
+            const format = normalizePushFormat(channel, cfg.pushFormat);
             const titleBase = String(cfg.title || '账号下线提醒').trim();
             const msgBase = (channel === 'smtp' && emailContent)
                 ? emailContent
                 : String(cfg.msg || '账号下线').trim();
 
-            if (!channel) {
-                return res.status(400).json({ ok: false, error: '推送渠道不能为空' });
-            }
-            if (channel === 'smtp') {
-                if (!smtpHost || !smtpUser || !smtpPass || !recipientEmail) {
-                    return res.status(400).json({ ok: false, error: 'SMTP 邮件需要填写服务器地址、邮箱账号、授权码和收件人邮箱' });
-                }
-            } else if (channel === 'webhook' && !endpoint) {
-                return res.status(400).json({ ok: false, error: 'Webhook 渠道需要填写接口地址' });
-            } else if (channel === 'dingtalk' && !endpoint && !token) {
-                return res.status(400).json({ ok: false, error: '钉钉渠道需要填写 Webhook 地址' });
-            } else if (channel !== 'webhook' && channel !== 'dingtalk' && !token) {
-                return res.status(400).json({ ok: false, error: '当前推送渠道需要填写 Token' });
+            const validationError = validatePushChannelConfig({
+                ...cfg,
+                channel,
+                endpoint,
+                token,
+                params,
+                smtpHost,
+                smtpUser,
+                smtpPass,
+                recipientEmail,
+            });
+            if (validationError) {
+                return res.status(400).json({ ok: false, error: validationError });
             }
 
             // 时间按系统配置时区输出（默认 Asia/Shanghai）；toISOString 是 UTC，
@@ -448,6 +467,8 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 smtpPass,
                 senderName,
                 recipientEmail,
+                params,
+                format,
                 title: `${titleBase}（测试）`,
                 content: `${msgBase}\n\n这是一条下线提醒测试消息。\n时间: ${ts}`,
             });
@@ -462,7 +483,10 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (!isSuccess) {
                 return res.status(400).json({ ok: false, error: ret.msg || '推送失败', data: ret });
             }
-            return res.json({ ok: true, data: ret, message: ret.msg || '推送成功' });
+            const fallbackMessage = ret?.fallbackUsed
+                ? `推送成功（${ret.requestedFormat === 'markdown' ? 'Markdown' : 'HTML'} 发送失败，已回退纯文本）`
+                : (ret.msg || '推送成功');
+            return res.json({ ok: true, data: ret, message: fallbackMessage });
         } catch (e: any) {
             return handleApiError(res, e);
         }
@@ -500,7 +524,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const ui = store.getUI();
             const offlineReminder = store.getOfflineReminder
                 ? store.getOfflineReminder()
-                : { channel: 'webhook', endpoint: '', token: '', secret: '', title: '账号下线提醒', msg: '账号下线', offlineDeleteSec: 0 };
+                : { channel: 'webhook', endpoint: '', token: '', secret: '', title: '', msg: '', offlineDeleteSec: 0 };
             res.json({ ok: true, data: { intervals, strategy, preferredSeed, friendQuietHours, automation, stealDelaySeconds, stealBlacklist, stealMatureDelayMinutes, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
         } catch (e: any) {
             handleApiError(res, e);
@@ -654,6 +678,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const data = readLedger(id, {
                 days: req.query.days,
                 currency: req.query.currency,
+                scope: req.query.scope ? String(req.query.scope) : '',
                 limit: req.query.limit,
                 before: req.query.before ? String(req.query.before) : '',
                 reason: req.query.reason ? String(req.query.reason) : '',
@@ -681,6 +706,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 const data = readLedger(id, {
                     days: req.query.days,
                     currency: req.query.currency,
+                    scope: req.query.scope ? String(req.query.scope) : '',
                     reason: req.query.reason ? String(req.query.reason) : '',
                     keyword: req.query.keyword ? String(req.query.keyword) : '',
                     limit: 500,
@@ -706,8 +732,8 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         const id = getAccId(ctx, req);
         if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
         const scene = String(req.query.scene || 'farm');
-        if (scene !== 'farm' && scene !== 'ranch') {
-            return res.status(400).json({ ok: false, error: 'scene 只能是 farm 或 ranch' });
+        if (scene !== 'farm' && scene !== 'ranch' && scene !== 'restaurant') {
+            return res.status(400).json({ ok: false, error: 'scene 只能是 farm、ranch 或 restaurant' });
         }
         try {
             const query = {
@@ -716,7 +742,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 limit: req.query.limit,
                 before: req.query.before ? String(req.query.before) : '',
             };
-            const data = scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
+            const data = scene === 'restaurant' ? readRestaurantLedger(id, query) : scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
             res.json({ ok: true, data });
         } catch (e: any) {
             handleApiError(res, e);
@@ -728,8 +754,8 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         const id = getAccId(ctx, req);
         if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
         const scene = String(req.query.scene || 'farm');
-        if (scene !== 'farm' && scene !== 'ranch') {
-            return res.status(400).json({ ok: false, error: 'scene 只能是 farm 或 ranch' });
+        if (scene !== 'farm' && scene !== 'ranch' && scene !== 'restaurant') {
+            return res.status(400).json({ ok: false, error: 'scene 只能是 farm、ranch 或 restaurant' });
         }
         try {
             const { operationLedgerCsv } = require('../../services/ledger-export');
@@ -738,9 +764,11 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const MAX_EXPORT_ROWS = 50000;
             const MAX_PAGES = 100;
             for (let page = 0; page < MAX_PAGES && allEntries.length < MAX_EXPORT_ROWS; page++) {
-                const data = scene === 'ranch'
-                    ? readRanchLedger(id, { days: req.query.days, op: req.query.op ? String(req.query.op) : '', limit: 500, before })
-                    : readFarmLedger(id, { days: req.query.days, op: req.query.op ? String(req.query.op) : '', limit: 500, before });
+                const data = scene === 'restaurant'
+                    ? readRestaurantLedger(id, { days: req.query.days, op: req.query.op ? String(req.query.op) : '', limit: 500, before })
+                    : scene === 'ranch'
+                        ? readRanchLedger(id, { days: req.query.days, op: req.query.op ? String(req.query.op) : '', limit: 500, before })
+                        : readFarmLedger(id, { days: req.query.days, op: req.query.op ? String(req.query.op) : '', limit: 500, before });
                 allEntries.push(...data.entries);
                 if (!data.hasMore || !data.nextCursor) break;
                 before = data.nextCursor;

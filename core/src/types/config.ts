@@ -1,5 +1,7 @@
 import type { RanchAutomationConfig } from '../config/ranch-automation';
 import type { MysteryShopBuyType, MysteryShopSeedTier } from '../config/mystery-shop-policy';
+import type { NotificationSettings, NotificationTypes } from '../config/notification-types';
+import type { PushMessageFormat } from '../config/push-channels';
 export {};
 export type PlantingStrategy =
   | 'preferred'
@@ -178,6 +180,14 @@ export interface AutomationConfig extends RanchAutomationConfig {
   restaurant_hire_hours: number;
   restaurant_hire_limit: number;
   restaurant_hire_roles: number[];
+  restaurant_hire_allow_no_buff: boolean;
+  restaurant_hire_duration_by_grade: boolean;
+  restaurant_hire_hours_grade0: number;
+  restaurant_hire_hours_grade1: number;
+  restaurant_hire_hours_grade2: number;
+  restaurant_hire_hours_grade3: number;
+  restaurant_auto_dismiss: boolean;
+  restaurant_dismiss_min_grade: number;
   restaurant_friend_gids: string[];
   restaurant_friend_blacklist: string[];
   restaurant_quiet_enabled: boolean;
@@ -205,6 +215,8 @@ export interface AutomationConfig extends RanchAutomationConfig {
   restaurant_auto_patrol: boolean;
   restaurant_auto_mooch: boolean;
   restaurant_auto_place_items: boolean;
+  /** 餐厅设施自动升级：餐厅等级与美食金币足够时，自动调用 UpgradeFurniture 将桌椅与灶台从 1 级升至 5 级（不改动装修布局、不买摆件/地毯/皮肤，仅用美食金币、不花钻石） */
+  restaurant_auto_upgrade_facilities: boolean;
   /**
    * 巡田自动务农时跳过清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱 / 青蛙）。
    * 关掉自动清理后，这些道具会留在场上等农场主手动点燃，方便和朋友互动；
@@ -298,7 +310,12 @@ export interface AccountConfig {
 }
 
 export interface OfflineReminder {
+  notificationTypes: NotificationTypes;
+  notificationSettings: NotificationSettings;
   channel: string;
+  pushFormat: PushMessageFormat;
+  /** 新增推送渠道的扩展参数（如 Ntfy topic、PushMe 等）。 */
+  params: Record<string, string>;
   /** 离线提醒是否附加重登录链接：none / qq_link / qr_link。 */
   reloginUrlMode: string;
   endpoint: string;

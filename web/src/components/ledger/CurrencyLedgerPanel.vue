@@ -2,6 +2,7 @@
 import type { LedgerCurrency, LedgerEntry } from '@/stores/currency-ledger'
 import type { MetricBucket } from '@/utils/currency-ledger-view'
 import { computed, onUnmounted, ref, watch } from 'vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import { useCurrencyLedgerStore } from '@/stores/currency-ledger'
 import { formatWanAmount } from '@/utils/number-format'
 import {
@@ -19,12 +20,19 @@ import {
 // 纯展示组件：拉取、刷新、时间范围由页面统一调度，这里只处理货币/原因/关键字筛选
 const store = useCurrencyLedgerStore()
 
-const CURRENCIES: Array<{ value: LedgerCurrency, label: string, icon: string }> = [
+type CurrencyDef = { value: LedgerCurrency, label: string, icon: string }
+const FARM_CURRENCIES: CurrencyDef[] = [
   { value: 'gold', label: '金币', icon: '/game-config/resource-icons/gold.png' },
   { value: 'coupon', label: '点券', icon: '/game-config/resource-icons/coupon.png' },
   { value: 'diamond', label: '钻石', icon: '/game-config/resource-icons/diamond.png' },
   { value: 'goldBean', label: '金豆', icon: '/game-config/resource-icons/gold-bean.png' },
 ]
+const RESTAURANT_CURRENCIES: CurrencyDef[] = [
+  { value: 'restaurantCoin', label: '美食金币', icon: '/restaurant-assets/items/1034.png' },
+  { value: 'restaurantCoupon', label: '厨神券', icon: '/restaurant-assets/items/1036.png' },
+  { value: 'restaurantClock', label: '时钟', icon: '/restaurant-assets/items/1035.png' },
+]
+const CURRENCIES: CurrencyDef[] = [...FARM_CURRENCIES, ...RESTAURANT_CURRENCIES]
 const CURRENCY_OPTIONS: Array<{ value: LedgerCurrency | '', label: string, icon: string }> = [
   { value: '', label: '全部', icon: '' },
   ...CURRENCIES,
@@ -41,9 +49,13 @@ function currencyIcon(c: string) {
 
 // ===== 原因筛选与关键字 =====
 const reasonChoices = computed(() => reasonOptionsFor(store.reasonOptions, store.currency))
+const reasonSelectOptions = computed(() => [
+  { label: '全部原因', value: '' },
+  ...reasonChoices.value,
+])
 
-function onReasonChange(event: Event) {
-  store.setReason((event.target as HTMLSelectElement).value)
+function onReasonSelect(value: string | number | undefined) {
+  store.setReason(String(value ?? ''))
 }
 
 function onKeywordInput(event: Event) {
@@ -112,7 +124,7 @@ function entryTitle(entry: LedgerEntry) {
 const emptyText = computed(() => {
   if (store.hasFilter)
     return '当前筛选条件下没有明细，试试清空原因或关键字。'
-  return '暂无货币流水，运行后每笔金币、点券、钻石、金豆变化会自动记录。'
+  return '暂无货币流水，运行后每笔金币、点券、钻石、金豆变化会自动记录。餐厅货币的美食金币、厨神券与时钟变化也会自动记录。'
 })
 
 function deltaClass(delta: number) {
@@ -169,24 +181,18 @@ onUnmounted(() => {
             type="search"
             placeholder="搜索原因 / 商品 / 方法…"
             aria-label="搜索流水"
-            class="h-8 w-56 border border-gray-300 rounded-lg bg-white pl-8 pr-3 text-sm dark:border-gray-600 dark:bg-gray-800 focus:border-[var(--theme-primary)] focus:outline-none"
+            class="h-8 w-56 border border-gray-300 rounded-lg bg-white pl-8 pr-3 text-sm dark:border-gray-600 dark:bg-gray-800 focus:border-[var(--theme-primary)] focus:outline-none focus:shadow-[0_0_0_1px_color-mix(in_srgb,var(--theme-primary)_24%,transparent)]"
             @input="onKeywordInput"
           >
         </div>
-        <label class="sr-only" for="currency-ledger-reason">按原因筛选</label>
-        <select
-          id="currency-ledger-reason"
-          :value="store.reason"
-          class="h-8 max-w-64 border border-gray-300 rounded-lg bg-white px-2 text-sm dark:border-gray-600 dark:bg-gray-800 focus:border-[var(--theme-primary)] focus:outline-none"
-          @change="onReasonChange"
-        >
-          <option value="">
-            全部原因
-          </option>
-          <option v-for="opt in reasonChoices" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
+        <BaseSelect
+          size="sm"
+          class="min-w-[140px] max-w-64"
+          placeholder="全部原因"
+          :model-value="store.reason"
+          :options="reasonSelectOptions"
+          @update:model-value="onReasonSelect"
+        />
         <button
           v-if="store.hasFilter"
           class="h-8 rounded-lg px-2 text-xs text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"

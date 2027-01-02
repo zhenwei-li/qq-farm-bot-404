@@ -12,8 +12,12 @@ const { GatewayTokenProvider, createGatewayToken } = require('../dist/utils/gate
 const {
     HEARTBEAT_STALE_AFTER_MS,
     MAX_HEARTBEAT_MISSES,
+    resolveHeartbeatPolicy,
+    resolveHeartbeatTimeoutAction,
     shouldTerminateForHeartbeat,
+    evaluateHeartbeatTimeout,
 } = require('../dist/utils/keepalive-policy');
+const { HeartbeatMonitor } = require('../dist/utils/network-heartbeat');
 const {
     REQUEST_PRESSURE_LOG_INTERVAL_MS,
     countBlockingQueuedRequests,
@@ -139,6 +143,55 @@ test('heartbeat policy tolerates transient stalls but terminates a stale connect
     assert.equal(shouldTerminateForHeartbeat(5, 30000), false);
     assert.equal(shouldTerminateForHeartbeat(5, 30001), true);
     assert.equal(shouldTerminateForHeartbeat(8, 1000), false);
+
+    assert.deepEqual(resolveHeartbeatPolicy({}), { maxMisses: 5, staleAfterMs: 30000 });
+    assert.deepEqual(resolveHeartbeatPolicy({
+        FARM_HEARTBEAT_MAX_MISSES: '8',
+        FARM_HEARTBEAT_STALE_AFTER_MS: '90000',
+    }), { maxMisses: 8, staleAfterMs: 90000 });
+    // 超出安全边界时钳制，既防止过小误杀，也防止无限挂起。
+    assert.deepEqual(resolveHeartbeatPolicy({
+        FARM_HEARTBEAT_MAX_MISSES: '1',
+        FARM_HEARTBEAT_STALE_AFTER_MS: '1000',
+    }), { maxMisses: 3, staleAfterMs: 15000 });
+    assert.deepEqual(resolveHeartbeatPolicy({
+        FARM_HEARTBEAT_MAX_MISSES: '999',
+        FARM_HEARTBEAT_STALE_AFTER_MS: '9999999',
+    }), { maxMisses: 20, staleAfterMs: 600000 });
+    assert.equal(shouldTerminateForHeartbeat(5, 60000, { maxMisses: 7, staleAfterMs: 60000 }), false);
+    assert.equal(shouldTerminateForHeartbeat(7, 60001, { maxMisses: 7, staleAfterMs: 60000 }), true);
+});
+
+test('HeartbeatMonitor resets silentMisses on inbound frame without clearing backoff misses', () => {
+    let now = 0;
+    const monitor = new HeartbeatMonitor({
+        now: () => now,
+        shouldTerminate: (misses, inboundSilenceMs) => shouldTerminateForHeartbeat(misses, inboundSilenceMs),
+    });
+    // 复现 issue #196：miss 1 后在 62s 仍有服务端入站帧，连接此时未静默死亡。
+    now = 45000;
+    assert.equal(monitor.noteFailure(now).shouldTerminate, false);
+    now = 62000;
+    monitor.noteInbound(now);
+    assert.equal(monitor.getMissCount(), 1, '总失拍保留，继续维持网关健康退避');
+    assert.equal(monitor.getSilentMissCount(), 0, '入站帧重置静默后连续失拍计数');
+
+    // 后续 4 次心跳超时（总 misses 达到 5，但静默后仅 4 次）不提前判死。
+    for (const ts of [70000, 95000, 120000, 145000]) {
+        now = ts;
+        const failure = monitor.noteFailure(now);
+        assert.equal(failure.shouldTerminate, false);
+    }
+    assert.equal(monitor.getMissCount(), 5);
+    assert.equal(monitor.getSilentMissCount(), 4);
+
+    // 第 5 次静默后连续心跳超时才触发判死，避免僵尸连接无限挂起。
+    now = 170000;
+    const finalFailure = monitor.noteFailure(now);
+    assert.equal(finalFailure.misses, 6);
+    assert.equal(finalFailure.silentMisses, 5);
+    assert.equal(finalFailure.inboundSilenceMs, 108000);
+    assert.equal(finalFailure.shouldTerminate, true);
 });
 
 test('handshake comparison removes only Code and compares every other URL byte', () => {
@@ -221,4 +274,66 @@ test('网关取证接线：流量计 / 停顿探针 / TCP 快照 / 心跳恢复 
     // 但「服务端慢 60~90s 又缓过来」的抖动可以自愈，不再需要人工重启。
     const policy = read('core/src/utils/keepalive-policy.ts');
     assert.match(policy, /const MAX_HEARTBEAT_MISSES = 5;/);
+});
+
+test('heartbeat timeout policy differentiates non-recoverable accounts and supports env overrides (#199)', () => {
+    // 无自动连回能力（如 QQ 或无长凭据微信）：默认进入 keepalive 静默探测，不主动停机销毁唯一会话。
+    assert.equal(resolveHeartbeatTimeoutAction({ autoReloginCapable: false }, {}), 'keepalive');
+    assert.equal(resolveHeartbeatTimeoutAction({ autoReloginCapable: true }, {}), 'terminate');
+    assert.equal(resolveHeartbeatTimeoutAction({}, {}), 'terminate');
+
+    const qqDecision = evaluateHeartbeatTimeout(5, 60000, { autoReloginCapable: false }, {});
+    assert.equal(qqDecision.action, 'keepalive');
+    assert.equal(qqDecision.shouldTerminate, false);
+    assert.equal(qqDecision.shouldProbeKeepalive, true);
+
+    const wxDecision = evaluateHeartbeatTimeout(5, 60000, { autoReloginCapable: true }, {});
+    assert.equal(wxDecision.action, 'terminate');
+    assert.equal(wxDecision.shouldTerminate, true);
+    assert.equal(wxDecision.shouldProbeKeepalive, false);
+
+    // 环境变量显式关闭停机（FARM_HEARTBEAT_TIMEOUT_ACTION=keepalive 或 FARM_HEARTBEAT_MAX_MISSES=0）
+    assert.equal(resolveHeartbeatTimeoutAction({ autoReloginCapable: true }, { FARM_HEARTBEAT_TIMEOUT_ACTION: 'keepalive' }), 'keepalive');
+    assert.equal(resolveHeartbeatTimeoutAction({ autoReloginCapable: true }, { FARM_HEARTBEAT_MAX_MISSES: '0' }), 'keepalive');
+    const disabledDecision = evaluateHeartbeatTimeout(10, 120000, { autoReloginCapable: true }, { FARM_HEARTBEAT_MAX_MISSES: '0' });
+    assert.equal(disabledDecision.shouldTerminate, false);
+    assert.equal(disabledDecision.shouldProbeKeepalive, true);
+
+    // 环境变量显式强制停机（即使无自动连回能力）
+    assert.equal(resolveHeartbeatTimeoutAction({ autoReloginCapable: false }, { FARM_HEARTBEAT_TIMEOUT_ACTION: 'terminate' }), 'terminate');
+    assert.equal(evaluateHeartbeatTimeout(5, 60000, { autoReloginCapable: false }, { FARM_HEARTBEAT_TIMEOUT_ACTION: 'terminate' }).shouldTerminate, true);
+
+    // 可选上限：FARM_HEARTBEAT_NON_RECOVERABLE_MAX_MISSES 允许非自动连回账号在更高阈值才停机。
+    const envWithCeiling = { FARM_HEARTBEAT_NON_RECOVERABLE_MAX_MISSES: '8' };
+    assert.deepEqual(
+        evaluateHeartbeatTimeout(7, 120000, { autoReloginCapable: false }, envWithCeiling),
+        { action: 'keepalive', maxMisses: 8, staleAfterMs: 30000, shouldTerminate: false, shouldProbeKeepalive: true },
+    );
+    assert.deepEqual(
+        evaluateHeartbeatTimeout(8, 120000, { autoReloginCapable: false }, envWithCeiling),
+        { action: 'keepalive', maxMisses: 8, staleAfterMs: 30000, shouldTerminate: true, shouldProbeKeepalive: false },
+    );
+});
+
+test('周期性自动化任务与自动连回能力同步接线到位', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '../..');
+    const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
+
+    const worker = read('core/src/core/worker.ts');
+    assert.match(worker, /function queuePeriodicCheck[\s\S]*?isGatewayHealthyForBusiness\(getGatewayLoad\(\)\)/);
+    assert.match(worker, /isGatewayHealthyForBusiness\(getGatewayLoad\(\)\)\) return;\s*lastDailyRunDate = today;/);
+    assert.match(worker, /setAutoReloginCapable\(/);
+
+    const travel = read('core/src/services/travel-auto.ts');
+    assert.match(travel, /async function runTravelTick[\s\S]*?isGatewayHealthyForBusiness\(getGatewayLoad\(\)\)/);
+
+    const petCare = read('core/src/services/pet-care-auto.ts');
+    assert.match(petCare, /async function runPetCareTick[\s\S]*?isGatewayHealthyForBusiness\(getGatewayLoad\(\)\)/);
+
+    const workerManager = read('core/src/runtime/worker-manager.ts');
+    assert.match(workerManager, /autoReloginCapable/);
+    const runtimeEngine = read('core/src/runtime/runtime-engine.ts');
+    assert.match(runtimeEngine, /canAutoReloginAccount:/);
 });

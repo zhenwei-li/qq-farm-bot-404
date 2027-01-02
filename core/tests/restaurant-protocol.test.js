@@ -123,11 +123,12 @@ test('偷师、访客餐厅、装修与任务协议字段可编码/解码', asyn
     assert.equal(Number(candidates.candidates[0].preview.max_tuition.count), 600);
 
     const dispatches = roundTrip(ns, 'GetStudyDispatchesReply', {
-        records: [{ dispatch_id: 1, state: 1, host_gid: '1218027757', dish_id: 1901003, learned_sec: 15, plan_study_sec: 720, expected_proficiency: 2 }],
+        records: [{ dispatch_id: 1, state: 1, host_gid: '1218027757', dish_id: 1901003, learned_sec: 15, plan_study_sec: 720, expected_proficiency: 2, host_type: 1 }],
     });
     assert.equal(Number(dispatches.records[0].dispatch_id), 1);
     assert.equal(String(dispatches.records[0].host_gid), '1218027757');
     assert.equal(Number(dispatches.records[0].plan_study_sec), 720);
+    assert.equal(Number(dispatches.records[0].host_type), 1);
 
     const visitor = roundTrip(ns, 'GetRestaurantVisitorViewReply', {
         restaurant: {
@@ -708,4 +709,82 @@ test('core/src/services/restaurant/state.ts 按账号内存缓存最近一次离
         if (originalAccountId === undefined) delete process.env.FARM_ACCOUNT_ID;
         else process.env.FARM_ACCOUNT_ID = originalAccountId;
     }
+});
+
+test('core/src/proto/friendpb.proto 支持场景 3 餐厅好友的 host_type(11) 与 restaurant.brief(101.1) 解码', async () => {
+    const protoDir = path.join(__dirname, '../src/proto');
+    const root = new protobuf.Root();
+    await root.load([
+        path.join(protoDir, 'avatarframepb.proto'),
+        path.join(protoDir, 'weatherpb.proto'),
+        path.join(protoDir, 'corepb.proto'),
+        path.join(protoDir, 'restaurantpb.proto'),
+        path.join(protoDir, 'friendpb.proto'),
+    ], { keepCase: true });
+    const GetAllReply = root.lookupType('gamepb.friendpb.GetAllReply');
+    const encoded = GetAllReply.encode(GetAllReply.create({
+        game_friends: [
+            {
+                gid: 29309,
+                name: '小汤',
+                avatar_url: 'gui/texture/common/img_botHead2/spriteFrame',
+                level: 38,
+                host_type: 1,
+                restaurant: {
+                    brief: {
+                        name: '小汤',
+                        level: 38,
+                        exp: 23304900,
+                        cuisine_id: 2,
+                        character_id: 2,
+                        build_level: 1,
+                        build_score: 3283,
+                        coin: 25179,
+                    },
+                },
+            },
+            {
+                gid: 1035529339,
+                name: '阿伟',
+                avatar_url: 'https://example.invalid/avatar',
+                restaurant: {
+                    brief: {
+                        name: '新和联社',
+                        level: 41,
+                        cuisine_id: 3,
+                    },
+                },
+            },
+        ],
+    })).finish();
+    const decoded = GetAllReply.toObject(GetAllReply.decode(encoded), { longs: Number });
+    assert.equal(decoded.game_friends.length, 2);
+    assert.equal(decoded.game_friends[0].gid, 29309);
+    assert.equal(decoded.game_friends[0].host_type, 1);
+    assert.equal(decoded.game_friends[0].restaurant.brief.level, 38);
+    assert.equal(decoded.game_friends[0].restaurant.brief.cuisine_id, 2);
+    assert.equal(decoded.game_friends[1].gid, 1035529339);
+    assert.equal(decoded.game_friends[1].host_type || 0, 0);
+    assert.equal(decoded.game_friends[1].restaurant.brief.level, 41);
+    assert.equal(decoded.game_friends[1].restaurant.brief.cuisine_id, 3);
+});
+
+test('BuildRedDot 的皮肤 ID 是 64 位（11 位十进制），uint32 会抛 index out of range', async () => {
+    const ns = await loadRestaurant();
+    const skinIds = ['180100010011', '180200010017', '180300010011', '180600010003', '180700010008'];
+    const furnitureIds = ['18080008', '18080014', '18090005', '18090017', '18100020', '18100028'];
+    const raw = Buffer.from(
+        `1a1888c2cf088ec2cf089590d008a190d008b4ded008bcded008` +
+        `221e9ba0b0f69e05a1e287a69f059ba4dfd59f0593eae5e4a00598acbd94a105`,
+        'hex',
+    );
+    const dot = ns.lookupType('BuildRedDot').decode(raw);
+    assert.deepEqual(dot.unlocked_furniture_ids.map(String), furnitureIds);
+    assert.deepEqual(dot.unlocked_skin_ids.map(String), skinIds);
+
+    const replyWriter = protobuf.Writer.create();
+    replyWriter.uint32((7 << 3) | 2).bytes(raw);
+    const reply = ns.lookupType('GetBuildInventoryReply').decode(replyWriter.finish());
+    assert.deepEqual(reply.red_dot.unlocked_furniture_ids.map(String), furnitureIds);
+    assert.deepEqual(reply.red_dot.unlocked_skin_ids.map(String), skinIds);
 });

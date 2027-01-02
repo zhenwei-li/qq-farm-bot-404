@@ -133,7 +133,7 @@ async function loadBag(): Promise<any> {
 // 最近一次进入牧场场景读到的原始快照。自动化例程与面板读取都会刷新它；
 // 后台任务占用自动化锁时，只读面板直接复用这份快照，避免排队等待导致接口超时。
 let latestRawSnapshot: { raw: any; at: number } | null = null;
-// 概览生涯统计来自独立的 CareerInfoGet，单独缓存，自动化忙时概览也能直接返回最近一次快照。
+// 牧场生涯统计来自独立的 CareerInfoGet，单独缓存，自动化忙时「我的牧场」也能直接返回最近一次快照。
 let latestCareerSnapshot: { career: any; at: number } | null = null;
 
 async function loadRaw(cells?: any): Promise<any> {
@@ -180,9 +180,11 @@ function canLockRanchItem(item: any): boolean {
 }
 
 function inventory(raw: any): any[] {
+    const { mapRanchShineMutation } = require('./decor');
     return raw.bag.physical_items.map((item: any) => {
         const metadata = itemMap.get(Number(item.id));
         const animal = cubMap.get(Number(item.id));
+        const ranchProduct = item.item_detail?.ranch_product || null;
         return {
             ...itemDto(item), uid: quantity(item.uid), locked: item.is_locked, lockable: canLockRanchItem(item), tabId: Number(item.tab_id) || Number(metadata?.show_tab_ids) || 0,
             type: metadata?.type || 0, sellPrices: item.show?.sells?.map(itemDto) || [],
@@ -193,10 +195,12 @@ function inventory(raw: any): any[] {
             can: canMap.get(Number(item.id)) || null, animalId: animal?.id || null, giantCub: !!animal?.giantCubItemId,
             shineCub: !!animal?.shineCubItemId,
             husbandryType: animal?.husbandry_type ?? null,
-            product: item.item_detail?.ranch_product ? {
-                weightX10: item.item_detail.ranch_product.weight_x10, tier: item.item_detail.ranch_product.tier,
-                priceRate: quantity(item.item_detail.ranch_product.price_rate),
+            product: ranchProduct ? {
+                weightX10: ranchProduct.weight_x10, tier: ranchProduct.tier,
+                priceRate: quantity(ranchProduct.price_rate),
             } : null,
+            // 牧场产物上的闪耀变异记录色系/成色/档位，锁定物品也要展示。
+            shine: mapRanchShineMutation(ranchProduct),
         };
     });
 }
@@ -351,15 +355,15 @@ async function getState(view = 'animals', shopId?: number, hostGid?: string): Pr
     if (['animals', 'facilities', 'bag', 'overview'].includes(view) && latestRawSnapshot && isAutomationTaskBusy()) {
         const state = baseState(latestRawSnapshot.raw);
         if (view === 'bag') state.bag = inventory(latestRawSnapshot.raw);
-        if (view === 'overview') state.career = latestCareerSnapshot?.career ?? null;
+        if (view === 'animals') state.career = latestCareerSnapshot?.career ?? null;
         return { ...state, fromCache: true, cachedAt: latestRawSnapshot.at };
     }
     return inScene(async (cells: any) => {
         const raw = await loadRaw(cells);
         const state = baseState(raw);
         if (view === 'bag') state.bag = inventory(raw);
-        // 生涯统计只随概览返回：它在协议上是独立的路由，其它视图不需要多打一次。
-        if (view === 'overview') {
+        // 生涯统计只随「我的牧场」（animals）返回：它在协议上是独立的路由，其它视图不需要多打一次。
+        if (view === 'animals') {
             state.career = await ranchCareer(getUserState().gid);
             if (state.career) latestCareerSnapshot = { career: state.career, at: Date.now() };
         }

@@ -21,6 +21,7 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     // 牧场只读状态可能等待当前自动化任务结束并恢复场景，默认 10s 容易在后台巡查期间误报超时。
     getRanchState: 40000,
     getRestaurantState: 45000,
+    getRestaurantFriends: 45000,
     operateRestaurant: 45000,
     getRestaurantCareer: 45000,
     getRestaurantBag: 45000,
@@ -57,6 +58,7 @@ interface WorkerManagerOptions {
     onStatusSync?: (accountId: string, status: any, accountName?: string) => void;
     onWorkerLog?: (entry: any, accountId: string, accountName?: string) => void;
     onTerminalEvent?: (accountId: string, kind: 'kickout' | 'ws_400' | 'disconnect', payload: any) => void;
+    canAutoReloginAccount?: (accountId: string) => boolean;
 }
 
 function createWorkerManager(options: WorkerManagerOptions) {
@@ -81,6 +83,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
         onStatusSync,
         onWorkerLog,
         onTerminalEvent,
+        canAutoReloginAccount,
     } = options;
     const managerScheduler = createScheduler('worker_manager');
     const useThreadRuntime = runtimeMode === 'thread' && !(processRef as any).pkg && typeof WorkerThread === 'function';
@@ -167,11 +170,15 @@ function createWorkerManager(options: WorkerManagerOptions) {
         };
 
         const initialConfigSnapshot = buildConfigSnapshotForAccount(account.id);
+        const autoReloginCapable = typeof canAutoReloginAccount === 'function'
+            ? !!canAutoReloginAccount(String(account.id || ''))
+            : (String(account.platform || '').trim().toLowerCase() === 'qq' ? false : undefined);
         child.send({
             type: 'start',
             config: {
                 code: account.code,
                 platform: account.platform,
+                autoReloginCapable,
                 systemTimeZone: initialConfigSnapshot.systemTimeZone,
                 systemServerUrl: initialConfigSnapshot.systemServerUrl,
                 systemClientVersion: initialConfigSnapshot.systemClientVersion,
@@ -219,7 +226,20 @@ function createWorkerManager(options: WorkerManagerOptions) {
         return true;
     }
 
-    function stopWorker(accountId: string): void {
+    const workerOpSeq = new Map<string, number>();
+
+    function nextWorkerOpSeq(accountId: string): number {
+        const key = String(accountId || '');
+        const next = (workerOpSeq.get(key) || 0) + 1;
+        workerOpSeq.set(key, next);
+        return next;
+    }
+
+    function getWorkerOpSeq(accountId: string): number {
+        return workerOpSeq.get(String(accountId || '')) || 0;
+    }
+
+    function requestWorkerStop(accountId: string): void {
         const worker = workers[accountId];
         if (!worker || worker.stopping) return;
 
@@ -235,15 +255,26 @@ function createWorkerManager(options: WorkerManagerOptions) {
         });
     }
 
+    function stopWorker(accountId: string): void {
+        // 即使 worker 已处于 stopping 或不存在，也要递增代际并清理重启回调，
+        // 防止正在等待旧进程退出的 restartWorker 在退出后把已停止的账号重新拉起。
+        nextWorkerOpSeq(accountId);
+        managerScheduler.clear(`restart_fallback_${accountId}`);
+        requestWorkerStop(accountId);
+    }
+
     function restartWorker(account: any): void {
         if (!account) return;
         const accountId = account.id;
+        const seq = nextWorkerOpSeq(accountId);
+        managerScheduler.clear(`restart_fallback_${accountId}`);
         const worker = workers[accountId];
         if (!worker) { startWorker(account); return; }
         const proc = worker.process;
         let started = false;
         const startOnce = () => {
             if (started) return;
+            if (getWorkerOpSeq(accountId) !== seq) return;
             started = true;
             managerScheduler.clear(`restart_fallback_${accountId}`);
             const current = workers[accountId];
@@ -266,9 +297,9 @@ function createWorkerManager(options: WorkerManagerOptions) {
             return;
         }
         proc.once('exit', startOnce);
-        stopWorker(accountId);
+        requestWorkerStop(accountId);
         managerScheduler.setTimeoutTask(`restart_fallback_${accountId}`, 1500, () => {
-            if (started) return;
+            if (started || getWorkerOpSeq(accountId) !== seq) return;
             killIfStale();
             startOnce();
         });
@@ -415,6 +446,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 accountName: worker.name,
                 reason: `kickout:${reason}`,
                 offlineMs: 0,
+                detail: String(reason),
             });
             addAccountLog('kickout_stop', `账号 ${worker.name} 被踢下线，已自动停止`, accountId, worker.name, { reason, reasonCode, diagnostics });
             stopWorker(accountId);
@@ -450,6 +482,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 accountName: worker.name,
                 reason: `disconnect:${source}:${phase}:${code}`,
                 offlineMs: 0,
+                detail: reason,
             });
             addAccountLog(
                 'disconnect_stop',
@@ -519,14 +552,15 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 friendCount: saved.length,
             });
         } else if (msg.type === 'push_notify') {
-            const title = String(msg.title || '').trim();
-            const content = String(msg.content || '').trim();
-            if (!title || !content || typeof sendConfiguredPush !== 'function') return;
+            const candidates = Array.isArray(msg.candidates)
+                ? msg.candidates
+                : (msg.title && msg.content ? [{ title: msg.title, content: msg.content }] : []);
+            if (!candidates.length || typeof sendConfiguredPush !== 'function') return;
             Promise.resolve(sendConfiguredPush({
-                title,
-                content,
-                accountId,
-                accountName: worker.name,
+                candidates,
+                accountId: msg.global === true ? '' : accountId,
+                accountName: msg.global === true ? '' : worker.name,
+                ...(msg.logLabel ? { logLabel: String(msg.logLabel) } : {}),
             })).catch((e: any) => {
                 log('错误', `事件提醒发送异常: ${e && e.message ? e.message : e}`);
             });

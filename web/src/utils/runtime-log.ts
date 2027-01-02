@@ -85,6 +85,7 @@ export const RUNTIME_EVENT_LABELS: Record<string, string> = {
   restaurant_auto_use_decor: '餐厅摆放装饰',
   restaurant_auto_research: '餐厅研发菜谱',
   restaurant_auto_claim_reward: '餐厅领取工资',
+  restaurant_auto_upgrade_facilities: '餐厅设施升级',
   restaurant_auto_hire: '餐厅雇佣员工',
   restaurant_auto_recall_study: '餐厅召回偷师',
   restaurant_auto_patrol: '餐厅好友巡查',
@@ -99,6 +100,7 @@ export const RUNTIME_EVENT_LABELS: Record<string, string> = {
   restaurant_hire: '餐厅雇佣',
   restaurant_change_staff_job: '餐厅调整岗位',
   restaurant_rebalance_staff: '餐厅按配比调岗',
+  restaurant_dismiss_staff: '餐厅解雇员工',
   restaurant_claim_wage: '餐厅领工资',
   restaurant_resign: '餐厅辞职',
   restaurant_study_dispatch: '餐厅派遣偷师',
@@ -309,15 +311,42 @@ export function mergeSceneLogs(lists: RuntimeLogEntry[][], limit: number): Runti
   return [...byId.values()].sort((a, b) => a.ts - b.ts).slice(-limit)
 }
 
-/** 自动化日志带 result 位，折成徽标；没有 result 的普通日志不显示徽标。 */
+const BADGE_OK = { text: '完成', class: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' }
+const BADGE_SKIPPED = { text: '跳过', class: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300' }
+const BADGE_WARN = { text: '警告', class: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' }
+const BADGE_ERROR = { text: '失败', class: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' }
+
+const SKIPPED_RESULTS = new Set([
+  'skipped',
+  'skip',
+  'none',
+  'ignored',
+  'already_claimed',
+  'unavailable',
+  'locked',
+  'not_open',
+])
+
+const WARN_RESULTS = new Set(['warn', 'degraded', 'tolerated'])
+
+/** 自动化与场景日志按 result 语义折成徽标；无 result 的 warn/error 兜底展示警告/失败，普通 info 不误标为完成。 */
 export function runtimeLogBadge(log: RuntimeLogEntry): { text: string, class: string } | null {
-  const result = String(log.meta?.result || '')
-  if (result === 'ok')
-    return { text: '完成', class: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' }
-  if (result === 'skipped')
-    return { text: '跳过', class: 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300' }
-  if (result === 'error')
-    return { text: '失败', class: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' }
+  const result = String(log.meta?.result || '').trim().toLowerCase()
+  if (result) {
+    if (result === 'ok' || result === 'success')
+      return BADGE_OK
+    if (SKIPPED_RESULTS.has(result))
+      return BADGE_SKIPPED
+    if (result === 'error' || result === 'failed' || result === 'queue_timeout' || result.endsWith('_failed') || result.endsWith('_error'))
+      return BADGE_ERROR
+    if (WARN_RESULTS.has(result))
+      return BADGE_WARN
+    return null
+  }
+  if (log.level === 'error')
+    return BADGE_ERROR
+  if (log.level === 'warn')
+    return BADGE_WARN
   return null
 }
 

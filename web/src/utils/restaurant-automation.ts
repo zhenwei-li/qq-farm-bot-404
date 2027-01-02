@@ -70,6 +70,16 @@ export const RESTAURANT_AUTOMATION_GROUPS: RestaurantSwitchGroup[] = [
     ],
   },
   {
+    id: 'restaurant-facility',
+    title: '基础设施升级',
+    subtitle: '餐厅等级与美食金币足够时，自动将桌椅与灶台从 1 级升至 5 级，加快用餐与做菜；不改动装修布局、不买摆件/地毯/皮肤，仅用美食金币、不花钻石',
+    icon: 'i-carbon-paint-brush',
+    tone: 'amber',
+    items: [
+      ['restaurant_auto_upgrade_facilities', '自动升级桌椅与灶台等级（等级与美食金币足够时自动将桌椅/灶台从 1 级升至 5 级，加快用餐与做菜；不改动装修布局、不买摆件/地毯/皮肤，仅用美食金币）'],
+    ],
+  },
+  {
     id: 'restaurant-study',
     title: '偷师学习',
     subtitle: '默认每 30 分钟最多尝试一次派遣；开启极速偷师后学完准点续偷。学费和访问名单在「巡查与清洁」中设置。',
@@ -98,11 +108,14 @@ export const RESTAURANT_AUTOMATION_GROUPS: RestaurantSwitchGroup[] = [
   {
     id: 'restaurant-staff',
     title: '员工管理',
-    subtitle: '只有岗位有空缺且工资已核实，才会选择匹配班次的系统员工。',
+    subtitle: '支持系统员工与好友候选自动招聘、按特长品阶匹配班次、按灶台配比调岗，以及发现高阶特长时安全裁员替换。',
     icon: 'i-carbon-user-multiple',
     tone: 'rose',
     items: [
-      ['restaurant_auto_hire', '按空岗雇佣系统员工'],
+      ['restaurant_auto_hire', '自动招聘员工（优先招满人数）'],
+      ['restaurant_hire_allow_no_buff', '允许招聘无特长员工补齐人数'],
+      ['restaurant_hire_duration_by_grade', '按特长等级自动匹配班次时长'],
+      ['restaurant_auto_dismiss', '发现优质特长自动裁员替换'],
       ['restaurant_auto_claim_reward', '领取已结束的兼职工资'],
     ],
   },

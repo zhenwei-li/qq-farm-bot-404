@@ -205,7 +205,8 @@ test('登录与跨日强制任务遵守邮箱时刻，同日整点只运行邮�
     const modules = {
         'node:worker_threads': {},
         '../config/config': { CONFIG: { timeZone: 'Asia/Shanghai' } },
-        '../models/store': { getAutomation: () => ({}), applyConfigSnapshot: value => value },
+        '../models/store': { getAutomation: () => ({}), applyConfigSnapshot: value => value, getFertilizerBuyCheckIntervalMinutes: () => 60 },
+        '../config/farm-fertilizer-buy-policy': require('../dist/config/farm-fertilizer-buy-policy'),
         '../services/email': email,
         '../services/status': { setRecordGoldExpHook: noop },
         '../services/automation-lock': require('../dist/services/automation-lock'),
@@ -222,6 +223,13 @@ test('登录与跨日强制任务遵守邮箱时刻，同日整点只运行邮�
         '../services/qqvip': { performDailyVipGift: noop },
         '../services/ranch/automation': { getRoutineState: () => ({ doneToday: true, nextCheckAt: 0 }), run: async () => {} },
         '../services/illustrated-automation': { isDue: () => false, run: async () => {} },
+        '../utils/low-priority-gate': require('../dist/utils/low-priority-gate'),
+        '../utils/request-context': require('../dist/utils/request-context'),
+        '../utils/network': { getGatewayLoad: () => ({
+            pending: 0, queued: 0, blockingQueued: 0, criticalPending: 0,
+            businessPending: 0, foregroundPending: 0, backgroundPending: 0,
+            heartbeatMisses: 0, oldestPendingAgeMs: 0,
+        }) },
         '../utils/utils': { ...h.utils, setLogHook: noop },
     };
     const worker = vm.runInNewContext(`${fs.readFileSync(filename, 'utf8')}\n;({

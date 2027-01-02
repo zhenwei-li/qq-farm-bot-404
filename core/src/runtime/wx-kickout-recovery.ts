@@ -996,13 +996,36 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         // 等待期间只滚动长凭据，不提前申请 Code 或启动 Worker。
         armKeepalive(key, 'normal');
         const delayText = `${custom ? '自定义 ' : ''}${formatDelay(Number(delayMs) || 0)}`;
+        const triggerLabel = reason === 'heartbeat_timeout'
+            ? '心跳超时断线'
+            : reason === 'disconnect'
+                ? '普通断线'
+                : reason === 'patrol'
+                    ? '兜底巡检'
+                    : '被踢下线或登录态失效';
         const attempt = (recovery?.attempts || 0) + 1;
-        safeAccountLog('kickout_relogin_scheduled', `账号断线，${delayText}后自动连回（今日第 ${attempt} 次）`, key, account?.name || '', {
+        safeAccountLog('kickout_relogin_scheduled', `${triggerLabel}，${delayText}后自动连回（今日第 ${attempt} 次）`, key, account?.name || '', {
             reason, delayMs, attempt, custom,
         });
         safeLog('系统', `账号 ${account?.name || key} ${delayText}后自动尝试连回`, {
             accountId: key, accountName: account?.name || '', reason, delayMs, attempt,
         });
+        return true;
+    }
+
+    /** 供 worker 判定心跳超时是停机等待自动换码，还是降级保活（issue #199）。 */
+    function canAutoRelogin(accountId: string): boolean {
+        const key = keyOf(accountId);
+        const cfg = getConfig();
+        if (!cfg.enabled) return false;
+        const account = findAccount(key);
+        if (!account || !isWxPlatform(account.platform)) return false;
+        let record: any;
+        try { record = credentialStore.get(key); } catch { return false; }
+        if (!record || !record.loginBuffer) return false;
+        if (!getChannel(record.provider).canRefresh || !record.refreshToken) return false;
+        if (isBlocked(key)) return false;
+        if (isReloginBudgetExhausted(cfg, peekRecovery(key))) return false;
         return true;
     }
 
@@ -1049,7 +1072,20 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
     function onTerminalEvent(accountId: string, kind: string, payload: any = {}): boolean {
         const key = keyOf(accountId);
         if (kind === 'kickout') return scheduleKickoutRelogin(key, 'kickout', payload);
+        // WS 400 表示旧登录态已被拒绝；heartbeat_timeout 表示旧连接已静默死亡且一次性 Code 已被消费，
+        // 与 canAutoRelogin / worker 的 autoReloginCapable 门控保持一致，走受退避/预算/熔断保护的换码连回。
+        // 心跳超时路径不受 reconnectOnDisconnect 限制，否则 worker 已停机等待连回却无人排程；
+        // 它与普通断线共用 relogin_<id> 单飞排程、守卫、预算和冷却，不会并发触发两次连回。
         if (kind === 'ws_400') return scheduleKickoutRelogin(key, 'ws_400', payload);
+        if (kind === 'disconnect' && String(payload?.source || '') === 'heartbeat_timeout') {
+            if (payload && payload.wasLoginReady === false) {
+                safeAccountLog('auto_relogin_skipped', '登录尚未成功即断开，跳过心跳超时自动连回', key, findAccount(key)?.name || '', { reason: 'heartbeat_timeout' });
+                return false;
+            }
+            return scheduleKickoutRelogin(key, 'heartbeat_timeout', payload);
+        }
+        // 普通断线（ws_close / login_timeout 等，且 wasLoginReady !== false）：
+        // 总开关与 reconnectOnDisconnect（默认 true）同时开启时才按保守延迟排程。
         if (kind === 'disconnect') {
             const cfg = getConfig();
             if (!cfg.enabled || !cfg.reconnectOnDisconnect) return false;
@@ -1211,6 +1247,7 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
     }
 
     return {
+        canAutoRelogin,
         onTerminalEvent,
         scheduleKickoutRelogin,
         refreshAccountCode,

@@ -9,12 +9,13 @@ import { useAccountStore } from '@/stores/account'
 import { useCurrencyLedgerStore } from '@/stores/currency-ledger'
 import { useOperationLedgerStore } from '@/stores/operation-ledger'
 
-type TabKey = 'currency' | 'farm' | 'ranch'
+type TabKey = 'currency' | 'farm' | 'ranch' | 'restaurant'
 
 const TABS: Array<{ key: TabKey, label: string }> = [
   { key: 'currency', label: '货币' },
   { key: 'farm', label: '农作物' },
   { key: 'ranch', label: '牧场' },
+  { key: 'restaurant', label: '餐厅' },
 ]
 
 const DAY_OPTIONS = [
@@ -30,7 +31,7 @@ const operationStore = useOperationLedgerStore()
 const route = useRoute()
 const router = useRouter()
 
-const TAB_KEYS: TabKey[] = ['currency', 'farm', 'ranch']
+const TAB_KEYS: TabKey[] = ['currency', 'farm', 'ranch', 'restaurant']
 function tabFromQuery(value: unknown): TabKey | null {
   const key = String(value || '')
   return (TAB_KEYS as string[]).includes(key) ? key as TabKey : null
@@ -209,7 +210,7 @@ onUnmounted(() => {
 
       <div class="flex flex-wrap items-center gap-2">
         <SegmentedTabs v-model="daysModel" :options="DAY_OPTIONS" aria-label="时间范围" />
-        <label class="flex cursor-pointer items-center gap-1 text-xs text-gray-500 dark:text-gray-400" title="页面可见时货币每 30 秒、农/牧场每 60 秒自动刷新一次">
+        <label class="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-2)]" title="页面可见时货币每 30 秒、农/牧场每 60 秒自动刷新一次">
           <input v-model="autoRefreshEnabled" type="checkbox" class="accent-[var(--theme-primary)]">
           自动刷新
         </label>
@@ -227,5 +228,8 @@ onUnmounted(() => {
 
     <!-- 牧场流水 -->
     <OperationLedgerPanel v-else-if="activeTab === 'ranch'" scene="ranch" />
+
+    <!-- 餐厅流水 -->
+    <OperationLedgerPanel v-else-if="activeTab === 'restaurant'" scene="restaurant" />
   </section>
 </template>

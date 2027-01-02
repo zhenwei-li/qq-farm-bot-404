@@ -314,7 +314,7 @@ check_no_local_only_commits() {
     if [[ "$BOOTSTRAP" -eq 1 ]]; then
       die "本地存在 ${count} 个 ${SYNC_REF}..HEAD 独有提交，--bootstrap 拒绝丢弃本地提交；请先备份并处理这些提交。"
     fi
-    die "本地存在 ${count} 个 ${SYNC_REF}..HEAD 独有提交，拒绝自动对齐以免覆盖部署机本地提交。若确认放弃这些本地提交并一次性对齐，请执行：bash auto-update.sh --bootstrap"
+    die "本地存在 ${count} 个 ${SYNC_REF}..HEAD 独有提交，拒绝自动对齐以免覆盖部署机本地提交。请先备份并手动处理这些提交（查看：git log --oneline ${SYNC_REF}..HEAD）：需要保留的请合并/cherry-pick，确认为误提交或旧分叉且可丢弃的请先备份再手动 git reset --hard ${SYNC_REF}；本地无独有提交后再执行 bash auto-update.sh --bootstrap 或等待下一轮 cron 自动对齐。"
   fi
 }
 
@@ -347,7 +347,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '  1) （跳过）upstream 远端配置与合并（部署模式只认 %s 单一真源）。\n' "$SYNC_REF"
     printf '  2) git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch --no-tags %s +refs/heads/%s:refs/remotes/%s/%s（最多 3 次重试）\n' \
       "$SYNC_REMOTE" "$BRANCH" "$SYNC_REMOTE" "$BRANCH"
-    printf '  3) 校验本地无 %s..HEAD 独有提交；若有则拒绝自动对齐并提示 --bootstrap\n' "$SYNC_REF"
+    printf '  3) 校验本地无 %s..HEAD 独有提交；若有则拒绝自动对齐并提示先备份/手动处理本地提交\n' "$SYNC_REF"
     if [[ "$BOOTSTRAP" -eq 1 ]]; then
       print_cmd 4 git reset --hard "$SYNC_REF"
     else
@@ -494,8 +494,9 @@ if [[ "$DEPLOY" -eq 1 ]]; then
       printf '%s\n' \
         "处理建议：" \
         "  1) 查看本地独有提交：git log --oneline ${SYNC_REF}..HEAD" \
-        "  2) 若确认放弃这些提交并对齐到 origin/main，执行：bash auto-update.sh --bootstrap" \
-        "  3) 或手动备份后处理，再重跑：bash \"$SCRIPT_DIR/sync-and-start.sh\"${DEPLOY_ARG}" >&2
+        "  2) 备份并手动处理：保留用 merge/cherry-pick；可丢弃的先备份再 git reset --hard ${SYNC_REF}" \
+        "  3) --bootstrap 同样拒绝丢弃本地独有提交，请勿直接执行；本地无独有提交后再跑：" \
+        "     bash \"$SCRIPT_DIR/sync-and-start.sh\"${DEPLOY_ARG}" >&2
       exit 1
     fi
     ok "快进对齐完成（对齐前 HEAD：${PRE_HEAD:0:12}）。"

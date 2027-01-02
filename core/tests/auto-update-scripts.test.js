@@ -66,7 +66,7 @@ function createFixture() {
         '',
     ].join('\n'), { mode: 0o755 });
 
-    // 假 git：透传真实 git，仅在 fetch 时按计数文件注入 SSL EOF / Connection reset。
+    // 假 git：透传真实 git，可注入 fetch 瞬时失败或 merge --ff-only 期间的脚本半写。
     const gitPath = path.join(bin, 'git');
     fs.writeFileSync(gitPath, [
         '#!/bin/sh',
@@ -80,6 +80,11 @@ function createFixture() {
         '        printf \'fatal: SSL EOF / Connection reset by peer\\n\' >&2',
         '        exit 1',
         '      fi',
+        '    fi',
+        '    ;;',
+        '  *" merge "--"ff-only "*)',
+        '    if [ -n "${FAKE_MERGE_TRUNCATE_FILE:-}" ]; then',
+        '      printf \'#!/usr/bin/env bash\\n# half-written script\' > "$FAKE_MERGE_TRUNCATE_FILE"',
         '    fi',
         '    ;;',
         'esac',
@@ -382,7 +387,7 @@ test('⑦ 部署模式拒绝 SYNC_SOURCE=upstream；--check 零副作用', t => 
     const dry = f.syncStart(['--deploy', '--check', '--if-updated']);
     assert.equal(dry.status, 0, dry.stdout + dry.stderr);
     assert.ok(dry.stdout.includes('git merge --ff-only'), dry.stdout);
-    assert.ok(dry.stdout.includes('--bootstrap'), dry.stdout);
+    assert.ok(dry.stdout.includes('先备份/手动处理本地提交'), dry.stdout);
     assert.equal(f.head(), f.initialHead, '--check 不得改动 HEAD');
     assert.equal(f.dockerBuilds().length, 0);
 });
@@ -453,4 +458,67 @@ test('⑨-b workflow YAML 存在且满足只 push origin、冲突 abort 的约�
     }
     assert.equal(/git\s+push\s+upstream/.test(yaml), false, 'workflow 绝不能 push upstream');
     assert.ok(yaml.includes('PAT') && yaml.includes('workflow'), '应说明 PAT 无 workflow scope 时的网页创建方式');
+});
+
+test('⑩ .deploy-common.sh au_snapshot_scripts 成功返回 0、快照不完整返回 1', t => {
+    const f = createFixture();
+    t.after(f.cleanup);
+    const lib = path.join(f.work, '.deploy-common.sh');
+
+    // 成功路径：必须返回 0，并把 3 个脚本复制到锁实例目录。
+    const okResult = run('sh', ['-c', [
+        '. "$1/.deploy-common.sh"',
+        'mkdir "$AU_INSTANCE_DIR"',
+        'au_snapshot_scripts',
+        'printf "rc=%s\\n" "$?"',
+        'printf "instance=%s\\n" "$AU_INSTANCE_DIR"',
+    ].join('; '), '_', f.work], { cwd: f.work, env: f.env });
+    assert.equal(okResult.status, 0, okResult.stderr);
+    assert.ok(okResult.stdout.includes('rc=0'), okResult.stdout);
+    const instanceMatch = okResult.stdout.match(/^instance=(.*)$/m);
+    assert.ok(instanceMatch, okResult.stdout);
+    const instance = instanceMatch[1];
+    for (const name of ['sync-and-start.sh', 'compose.sh', '.deploy-common.sh']) {
+        assert.equal(fs.existsSync(path.join(instance, name)), true, `缺少快照 ${name}`);
+    }
+    assert.ok(fs.statSync(path.join(instance, 'sync-and-start.sh')).size > 1000);
+    assert.equal(fs.existsSync(lib), true);
+
+    // 失败路径：目标被目录占用导致 cp 失败，必须返回 1 并记录告警。
+    const badResult = run('sh', ['-c', [
+        '. "$1/.deploy-common.sh"',
+        'mkdir "$AU_INSTANCE_DIR"',
+        'chmod 500 "$AU_INSTANCE_DIR"',
+        'au_snapshot_scripts',
+        'rc=$?',
+        'chmod 700 "$AU_INSTANCE_DIR"',
+        'printf "rc=%s\\n" "$rc"',
+    ].join('; '), '_', f.work], {
+        cwd: f.work,
+        env: { ...f.env, AU_LOG_FILE: path.join(f.root, 'snapshot-fail.log') },
+    });
+    assert.equal(badResult.status, 0, badResult.stderr);
+    assert.ok(badResult.stdout.includes('rc=1'), badResult.stdout);
+    assert.ok(fs.readFileSync(path.join(f.root, 'snapshot-fail.log'), 'utf8').includes('脚本快照不完整'));
+});
+
+test('⑪ 工作区 sync-and-start.sh 在 merge --ff-only 期间被截断仍从快照成功执行并重建', t => {
+    const f = createFixture();
+    t.after(f.cleanup);
+    f.pushCommit(f.seed, 'version.txt', 'v2\n', '发布 v2', 'origin');
+    const newHead = git(['rev-parse', 'HEAD'], { cwd: f.seed, env: f.env });
+    const scriptPath = path.join(f.work, 'sync-and-start.sh');
+    const original = fs.readFileSync(scriptPath, 'utf8');
+
+    const result = f.autoUpdate([], { FAKE_MERGE_TRUNCATE_FILE: scriptPath });
+    assert.equal(result.status, 0, result.stdout + result.stderr + f.logText());
+    assert.equal(f.head(), newHead, 'HEAD 应对齐 origin/main');
+    assert.equal(f.dockerBuilds().length, 1, '必须基于快照完成一次 Docker 重建，不能出现 HEAD 前进但容器未更新');
+    assert.equal(
+        fs.statSync(scriptPath).size,
+        Buffer.byteLength('#!/usr/bin/env bash\n# half-written script'),
+        '工作区脚本确实被截断为半写文件',
+    );
+    assert.equal(f.state().lastResult, 'success');
+    assert.ok(original.length > 1000);
 });

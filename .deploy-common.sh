@@ -8,7 +8,7 @@
 AU_SCRIPT_DIR="${AU_SCRIPT_DIR:-${SCRIPT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)}}"
 AU_LOCK_DIR="$AU_SCRIPT_DIR/.auto-update.lock"
 AU_INSTANCE_DIR="$AU_SCRIPT_DIR/.auto-update.lock.$$"
-AU_LOG_FILE="$AU_SCRIPT_DIR/auto-update.log"
+AU_LOG_FILE="${AU_LOG_FILE:-$AU_SCRIPT_DIR/auto-update.log}"
 AU_STATE_FILE="$AU_SCRIPT_DIR/.deploy-state"
 AU_LOCK_HELD=0
 AU_STALE_LINK=""
@@ -218,8 +218,11 @@ au_snapshot_scripts() {
         || au_snap_ok=0
     fi
   done
-  [ "$au_snap_ok" -eq 1 ] || au_log "脚本快照不完整，将直接从仓库目录执行。"
-  return "$au_snap_ok"
+  if [ "$au_snap_ok" -eq 1 ]; then
+    return 0
+  fi
+  au_log "脚本快照不完整，将直接从仓库目录执行。"
+  return 1
 }
 
 # ---- 上游滞后只读探测（best-effort，失败不影响主流程） ----------------------

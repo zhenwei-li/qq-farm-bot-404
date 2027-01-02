@@ -77,3 +77,9 @@ auto-update.log
 .auto-update.status.*
 auto-update.log.rotate.*
 .deploy-state
+
+# Upstream sync runtime files (local only)
+upstream-sync.log
+upstream-sync.launchd.log
+.upstream-sync-state
+.github/workflows/sync-upstream.yml

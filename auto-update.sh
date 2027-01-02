@@ -40,11 +40,120 @@ usage() {
   --bootstrap          一次性对齐已分叉的部署机（透传 sync-and-start.sh --deploy --bootstrap）
   --rollback <rev>     回滚到指定提交并重建容器（git reset --hard <rev>）
   --status             只读打印 .deploy-state 状态文件
+  --doctor             只读诊断：.deploy-state、日志尾部、当前 HEAD、crontab 自检
+                       （绝不改写 crontab 或任何系统文件；cron 长期不跑时先用它自查）
   -h, --help           显示本帮助
 
 说明：仓库根目录 touch .no-auto-update 可暂停无参自动更新（优先于锁与日志，安静退出 0）。
       退出码：0 成功/跳过，1 失败，2 参数错误。
 EOF
+}
+
+# ---- 只读诊断（--doctor）：绝不写仓库、不改 crontab 或任何系统文件 -------------
+au_doctor_crontab() {
+  if ! command -v crontab >/dev/null 2>&1; then
+    printf 'crontab: 未找到 crontab 命令，无法自检（OpenWrt 可先安装 busybox cron 或忽略）。\n'
+    return 0
+  fi
+  au_cron_dump=$(crontab -l 2>/dev/null || true)
+  if [ -z "$au_cron_dump" ]; then
+    printf 'crontab: 当前用户没有 crontab 条目。\n'
+    printf '  正确写法：*/30 * * * * bash %s/auto-update.sh >/dev/null 2>&1\n' "$SCRIPT_DIR"
+    return 0
+  fi
+
+  if printf '%s\n' "$au_cron_dump" | grep -q 'auto-update\.sh'; then
+    :
+  else
+    printf '[警告] crontab 中没有 auto-update.sh 条目，自动更新不会被定时触发。\n'
+    printf '  正确写法：*/30 * * * * bash %s/auto-update.sh >/dev/null 2>&1\n' "$SCRIPT_DIR"
+  fi
+
+  # 逐行只读校验（管道子 shell 内不写任何文件）。
+  printf '%s\n' "$au_cron_dump" | while IFS= read -r au_cron_line; do
+    case "$au_cron_line" in
+      *auto-update.sh*) ;;
+      *) continue ;;
+    esac
+    case "$au_cron_line" in
+      \#*) continue ;;
+    esac
+    au_cron_nf=$(printf '%s' "$au_cron_line" | awk '{ print NF }')
+    au_cron_min=$(printf '%s' "$au_cron_line" | awk '{ print $1 }')
+    case "$au_cron_min" in
+      '*'|'*/'[0-9]|'*/'[0-9][0-9]|[0-9]|[0-9][0-9]|*,*) au_cron_min_ok=1 ;;
+      *) au_cron_min_ok=0 ;;
+    esac
+    au_cron_ok=1
+    if [ "$au_cron_nf" -ne 5 ]; then
+      printf '[警告] crontab 行字段数为 %s（应为 5 段：分 时 日 月 周 + 命令），cron 不会正确执行该行：\n' "$au_cron_nf"
+      printf '        %s\n' "$au_cron_line"
+      au_cron_ok=0
+    fi
+    if [ "$au_cron_min_ok" -ne 1 ]; then
+      printf '[警告] crontab 分钟字段写法非法（%s），cron 不会正确执行该行：\n' "$au_cron_min"
+      printf '        %s\n' "$au_cron_line"
+      au_cron_ok=0
+    fi
+    if [ "$au_cron_ok" -ne 1 ]; then
+      printf '        正确写法：*/30 * * * * bash %s/auto-update.sh >/dev/null 2>&1\n' "$SCRIPT_DIR"
+    else
+      printf '[正常] crontab 条目写法正确：%s\n' "$au_cron_line"
+    fi
+  done
+  return 0
+}
+
+au_doctor() {
+  printf '== 自动更新只读诊断（--doctor，不会修改任何文件）==\n'
+  printf '部署目录 : %s\n' "$SCRIPT_DIR"
+  printf '当前 HEAD: %s\n' "$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || printf 'unknown')"
+  printf 'origin/main: %s\n' "$(git -C "$SCRIPT_DIR" rev-parse --short origin/main 2>/dev/null || printf '未获取')"
+  printf '暂停开关 : %s\n' "$([ -e "$SCRIPT_DIR/.no-auto-update" ] && printf '存在（.no-auto-update，自动更新已暂停）' || printf '无')"
+
+  printf '\n== 状态文件（.deploy-state）==\n'
+  au_state_print
+
+  printf '\n== 自动更新日志尾部（auto-update.log，最近 20 行）==\n'
+  if [ -f "$AU_LOG_FILE" ]; then
+    tail -n 20 "$AU_LOG_FILE" 2>/dev/null || true
+  else
+    printf '（尚无 %s）\n' "$AU_LOG_FILE"
+  fi
+
+  printf '\n== crontab 自检 ==\n'
+  au_doctor_crontab
+
+  printf '\n诊断完成（以上均为只读输出）。\n'
+  return 0
+}
+
+# [FORK] 排程新鲜度提示：上次 auto-update 距今超过 90 分钟（或从未记录）时，
+# 提示 crontab 可能写错。全部为非阻断告警，且 busybox date 不支持 -d 时自动降级为提示。
+au_warn_stale_schedule() {
+  au_prev_attempt_at="$1"
+  au_now_epoch=$(date +%s 2>/dev/null || printf '')
+  case "$au_now_epoch" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ -z "$au_prev_attempt_at" ]; then
+    au_log "[提示] 状态文件中没有 lastAttemptAt（首次运行？）。若 crontab 已配置却长期没有新记录，请执行：bash $SCRIPT_DIR/auto-update.sh --doctor"
+    return 0
+  fi
+  au_prev_epoch=$(date -d "$au_prev_attempt_at" +%s 2>/dev/null || printf '')
+  case "$au_prev_epoch" in
+    ''|*[!0-9]*)
+      au_log "[提示] 本机 date 不支持 -d，跳过 crontab 新鲜度检查；可执行 bash $SCRIPT_DIR/auto-update.sh --doctor 复核。"
+      return 0
+      ;;
+  esac
+  if [ "$au_now_epoch" -gt "$au_prev_epoch" ]; then
+    au_gap_seconds=$((au_now_epoch - au_prev_epoch))
+    if [ "$au_gap_seconds" -gt 5400 ]; then
+      au_log "[警告] 上次自动更新距今 $((au_gap_seconds / 60)) 分钟（> 90 分钟），crontab 可能写错；请执行 bash $SCRIPT_DIR/auto-update.sh --doctor 自查。"
+    fi
+  fi
+  return 0
 }
 
 MODE="normal"
@@ -67,6 +176,13 @@ case "${1:-}" in
     fi
     au_state_print
     exit 0
+    ;;
+  --doctor)
+    if [ "$#" -ne 1 ]; then
+      printf '[错误] --doctor 不接受额外参数。\n' >&2
+      exit 2
+    fi
+    MODE="doctor"
     ;;
   --bootstrap)
     if [ "$#" -ne 1 ]; then
@@ -93,6 +209,12 @@ case "${1:-}" in
     ;;
 esac
 
+if [ "$MODE" = "doctor" ]; then
+  # 只读诊断：不取锁、不写状态文件、不改 crontab。
+  au_doctor
+  exit 0
+fi
+
 if ! au_acquire_lock; then
   au_log "已有自动更新任务运行，跳过本次。"
   exit 0
@@ -113,6 +235,7 @@ else
 fi
 
 au_state_init
+prev_attempt_at=$(au_state_get lastAttemptAt)
 au_state_set lastAttemptAt "$(au_timestamp)"
 if [ -n "$old_head_full" ]; then
   au_state_set rollbackHead "$old_head_full"
@@ -195,6 +318,9 @@ else
   fi
 fi
 au_state_commit || au_log "[警告] 写入 .deploy-state 失败（不影响本次结果）。"
+
+# 非阻断的排程新鲜度提示（上次尝试距今 > 90 分钟 → 提示 crontab 可能有误）。
+au_warn_stale_schedule "${prev_attempt_at:-}" || true
 
 # best-effort 上游滞后只读探测，仅告警不合并；结果写回 .deploy-state。
 if [ "$status" -eq 0 ]; then

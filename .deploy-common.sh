@@ -9,7 +9,9 @@ AU_SCRIPT_DIR="${AU_SCRIPT_DIR:-${SCRIPT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0"
 AU_LOCK_DIR="$AU_SCRIPT_DIR/.auto-update.lock"
 AU_INSTANCE_DIR="$AU_SCRIPT_DIR/.auto-update.lock.$$"
 AU_LOG_FILE="${AU_LOG_FILE:-$AU_SCRIPT_DIR/auto-update.log}"
-AU_STATE_FILE="$AU_SCRIPT_DIR/.deploy-state"
+# [FORK] 允许调用方（如 sync-upstream-mac.sh）用同名环境变量覆盖状态文件路径，
+# 使「上游 → fork」同步与部署机自动更新各自维护独立状态。
+AU_STATE_FILE="${AU_STATE_FILE:-$AU_SCRIPT_DIR/.deploy-state}"
 AU_LOCK_HELD=0
 AU_STALE_LINK=""
 AU_STATE_BUF=""

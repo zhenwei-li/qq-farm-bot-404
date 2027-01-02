@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # 一键同步并启动 Docker。
 # 默认（完整/开发机）模式：fetch upstream → merge upstream/main → push origin main → compose up -d --build。
+# 仅同步模式（--sync-only，[FORK]）：fork 生产端专用，upstream → fork 只做 git，
+#   fetch upstream/main → merge → push origin/main，**永不启动 Docker**；供 macOS launchd
+#   的 sync-upstream-mac.sh 调用（每 30 分钟把上游同步进 fork）。
 # 部署模式（--deploy / -d / --server 或 .deploy 标记）：fork 单一真源，只从 origin/${BRANCH} 快进对齐，
 #   绝不 merge upstream、绝不 push；适用于 iStoreOS/OpenWrt 等无 Git 写凭据的匿名部署机。
-#   upstream/main 由 GitHub Actions（.github/workflows/sync-upstream.yml）每 30 分钟自动同步到 origin/main，
+#   upstream/main 由 Mac 端 sync-upstream-mac.sh（或 GitHub Actions workflow）自动同步到 origin/main，
 #   部署机只需跟随 origin/main，因此始终不需要写凭据，也不会出现「HEAD 前进但容器未更新」的漂移。
 #
 # 安全原则：
-#   1. upstream 永远只是默认模式的 fetch 来源，任何情况下都不会向 upstream push。
-#   2. 默认模式唯一允许的 push 目标是 ${ORIGIN}（自己的 fork）；部署模式不 push。
+#   1. upstream 永远只是默认模式 / 仅同步模式的 fetch 来源，任何情况下都不会向 upstream push。
+#   2. 默认模式 / 仅同步模式唯一允许的 push 目标是 ${ORIGIN}（自己的 fork）；部署模式不 push。
 #   3. 部署模式只在已跟踪文件干净、无本地独有提交时快进对齐；构建失败立即回滚 HEAD 到运行中版本。
 #   4. 合并冲突立即 abort 并停止，不 push、不启动 Docker。
 #   5. 兼容 bash 3.2 子集（禁用关联数组、mapfile、readarray、declare -A）。
+#   6. --sync-only 分支永不调用 compose.sh（部署机才负责 Docker）。
 
 set -Eeuo pipefail
 
@@ -42,6 +46,7 @@ DEPLOY=0
 DEPLOY_EXPLICIT=0
 AUTO_DEPLOY_MARKER=0
 BOOTSTRAP=0
+SYNC_ONLY=0
 DEPLOY_ARG=""
 PRE_HEAD=""
 
@@ -93,6 +98,19 @@ usage() {
   5. git merge --ff-only origin/main；若 compose up -d --build 失败则 git reset --hard 回滚 HEAD
   6. bash ./compose.sh up -d --build；完成后 best-effort 只读探测 fork 落后上游并告警
 
+仅同步模式（--sync-only，fork 生产端 / macOS launchd 用；绝不启动 Docker）
+  1. 幂等配置 upstream 远端（只读来源）
+  2. 弱网重试 fetch upstream/main（--no-tags、仅单分支）
+  3. 隐含 --if-updated：upstream/main 已包含于 HEAD 且 HEAD == origin/main 时输出
+     「已是最新版本」并退出 0
+  4. git merge --no-edit upstream/main；冲突则列出冲突文件、git merge --abort 并退出 1
+  5. git push origin main；被拒时（远端有新提交）先 fetch origin/main 并在其为 HEAD 祖先时
+     合并后重试一次
+  6. 跳过 compose，打印「已跳过 Docker 启动（--sync-only）」
+  - 只要求 git，不检查 docker / compose.sh；未跟踪文件只告警不阻断
+  - 不可与 --deploy / -d / --server / --bootstrap 同用（报错退出 2）
+  - 忽略仓库根目录的 .deploy 标记文件（缺省即为本模式）
+
 自动部署模式（仓库根目录的 .deploy 标记文件）：存在该文件且无参数运行时，自动进入部署模式
   （等同于 --deploy，从 origin/main 快进对齐，不 push），无需每次敲 --deploy。
   显式参数优先于标记文件；--full/--no-deploy 可强制回到完整模式（仍只 push origin）。
@@ -104,11 +122,13 @@ usage() {
   -d, --deploy, --server 部署机模式：只从 origin/main 快进对齐，不 push、不合并 upstream
   --full, --no-deploy    强制完整模式：即使存在 .deploy 标记文件也同步 upstream 并 push origin
   --if-updated, --auto  先 fetch，若来源已包含于 HEAD 则跳过合并与 Docker 重建，退出 0
+  --sync-only           仅同步模式（fork 生产端）：fetch upstream → merge → push origin，
+                        永不启动 Docker、不检查 docker/compose，隐含 --if-updated
   --bootstrap            部署模式一次性对齐：仅当工作区干净、无本地独有提交、分支正确时，
                         执行 git reset --hard origin/main 后重建容器（修复已分叉的旧部署机）
 
 可用同名环境变量覆盖配置:
-  UPSTREAM_URL  上游地址（默认 https://github.com/muyuewang/qq-farm-bot-404，仅完整模式）
+  UPSTREAM_URL  上游地址（默认 https://github.com/muyuewang/qq-farm-bot-404，仅完整/仅同步模式）
   UPSTREAM_REF  完整模式合并来源（默认 upstream/main）
   BRANCH        目标分支（默认 main）
   ORIGIN        完整模式推送目标 / 部署模式唯一拉取源（默认 origin）
@@ -116,8 +136,9 @@ usage() {
   FETCH_MAX_ATTEMPTS / FETCH_RETRY_DELAY  弱网 fetch 重试次数与间隔（默认 3 次 / 5 秒）
   UPSTREAM_PROBE_ENABLED / UPSTREAM_STALE_WARN_MINUTES  上游滞后探测开关与长期滞后告警阈值
 
-安全约束: upstream 仅作为完整模式的只读来源，脚本中不存在任何向 upstream 的 push；
-          部署模式只认 origin/main 这一个真源，绝不自动合并 upstream。
+安全约束: upstream 仅作为完整模式 / 仅同步模式的只读来源，脚本中不存在任何向 upstream 的 push；
+          部署模式只认 origin/main 这一个真源，绝不自动合并 upstream；
+          --sync-only 分支在算法上绝不调用 compose.sh（docker 由部署机负责）。
 EOF
 }
 
@@ -151,6 +172,9 @@ while (($# > 0)); do
     --if-updated|--auto)
       IF_UPDATED=1
       ;;
+    --sync-only)
+      SYNC_ONLY=1
+      ;;
     --bootstrap)
       BOOTSTRAP=1
       DEPLOY=1
@@ -165,10 +189,19 @@ while (($# > 0)); do
   shift
 done
 
+# [FORK] --sync-only 与部署模式 / --bootstrap 互斥：前者只做 upstream → fork 的 git 同步。
+if [[ "$SYNC_ONLY" -eq 1 && ( "$BOOTSTRAP" -eq 1 || "$DEPLOY_EXPLICIT" -eq 1 && "$DEPLOY" -eq 1 ) ]]; then
+  printf '%s[错误]%s --sync-only 不能与 --deploy / -d / --server / --bootstrap 同时使用：\n' "$RED" "$RESET" >&2
+  printf '  --sync-only 用于 fork 生产端（upstream → fork，只做 git，不启动 Docker）；\n' >&2
+  printf '  --deploy 用于部署机（origin/main → 本机，快进对齐并重建容器）。\n' >&2
+  exit 2
+fi
+
 # ---- .deploy 标记文件自动检测 ----------------------------------------------
 # 仅当命令行没有显式指定模式时才看标记文件；显式参数永远优先于标记文件。
 # 标记文件只认仓库根目录（$SCRIPT_DIR/.deploy），且由 .gitignore 忽略、不入库。
-if [[ "$DEPLOY_EXPLICIT" -eq 0 && -f "$SCRIPT_DIR/.deploy" ]]; then
+# --sync-only 语义上等价于「显式指定模式」，必须忽略标记文件，否则会被切成部署模式。
+if [[ "$DEPLOY_EXPLICIT" -eq 0 && "$SYNC_ONLY" -eq 0 && -f "$SCRIPT_DIR/.deploy" ]]; then
   DEPLOY=1
   AUTO_DEPLOY_MARKER=1
   printf '[信息] 检测到 .deploy 标记文件，自动进入部署模式（从 origin/main 快进对齐，不 push）。\n'
@@ -176,12 +209,14 @@ fi
 
 if [[ "$DEPLOY" -eq 1 ]]; then
   DEPLOY_ARG=" --deploy"
+elif [[ "$SYNC_ONLY" -eq 1 ]]; then
+  DEPLOY_ARG=" --sync-only"
 fi
 
 # ---- 按模式确定拉取源（任何仓库操作之前完成） ------------------------------
 if [[ "$DEPLOY" -eq 1 ]]; then
   if [[ "$SYNC_SOURCE" == "upstream" ]]; then
-    die "部署模式拒绝 SYNC_SOURCE=upstream：fork 单一真源为 ${ORIGIN}/${BRANCH}（由 GitHub Actions 将 upstream/main 自动同步到 fork）。部署机请运行 bash auto-update.sh；开发机同步上游请用默认模式 bash \"$SCRIPT_DIR/sync-and-start.sh\"。"
+    die "部署模式拒绝 SYNC_SOURCE=upstream：fork 单一真源为 ${ORIGIN}/${BRANCH}（由 Mac 端 sync-upstream-mac.sh 将 upstream/main 自动同步到 fork）。部署机请运行 bash auto-update.sh；开发机同步上游请用默认模式 bash \"$SCRIPT_DIR/sync-and-start.sh\"。"
   fi
   if [[ "$SYNC_SOURCE" != "origin" ]]; then
     die "部署模式拉取源固定为 ${ORIGIN}/${BRANCH}，不支持 SYNC_SOURCE=${SYNC_SOURCE}（单一真源）。"
@@ -197,6 +232,15 @@ elif [[ "$BOOTSTRAP" -eq 1 ]]; then
   die "--bootstrap 仅用于部署模式，请在部署机执行 bash auto-update.sh --bootstrap。"
 fi
 
+# [FORK] 仅同步模式：上游 → fork 的 git 同步，隐含 --if-updated（已最新即跳过），
+# 拉取源仍是 upstream、push 目标仍是 origin，且绝不启动 Docker。
+if [[ "$SYNC_ONLY" -eq 1 ]]; then
+  IF_UPDATED=1
+  SYNC_REMOTE="upstream"
+  SYNC_REF="$UPSTREAM_REF"
+  NEEDS_UPSTREAM=1
+fi
+
 # ---- 前置检查 --------------------------------------------------------------
 step "检查运行环境..."
 
@@ -206,8 +250,12 @@ if [[ "$SCRIPT_DIR" == "/" || ! -f "$SCRIPT_DIR/package.json" ]] \
 fi
 
 command -v git >/dev/null 2>&1 || die "未找到 git 命令，无法继续。"
-command -v docker >/dev/null 2>&1 || die "未找到 docker 命令，无法启动容器。"
-[[ -f "$COMPOSE_SCRIPT" ]] || die "缺少 $COMPOSE_SCRIPT，无法启动容器。"
+if [[ "$SYNC_ONLY" -eq 1 ]]; then
+  info "--sync-only 只做 git 同步，跳过 docker / compose 可用性检查。"
+else
+  command -v docker >/dev/null 2>&1 || die "未找到 docker 命令，无法启动容器。"
+  [[ -f "$COMPOSE_SCRIPT" ]] || die "缺少 ${COMPOSE_SCRIPT}，无法启动容器。"
+fi
 
 cd "$SCRIPT_DIR"
 
@@ -251,8 +299,12 @@ if [[ -n "$TRACKED_DIRTY" ]]; then
 fi
 
 if [[ -n "$UNTRACKED_FILES" ]]; then
-  if [[ "$DEPLOY" -eq 1 ]]; then
-    warn "仓库目录存在未跟踪文件，部署模式忽略它们继续执行："
+  if [[ "$DEPLOY" -eq 1 || "$SYNC_ONLY" -eq 1 ]]; then
+    if [[ "$SYNC_ONLY" -eq 1 ]]; then
+      warn "仓库目录存在未跟踪文件，--sync-only 忽略它们继续执行："
+    else
+      warn "仓库目录存在未跟踪文件，部署模式忽略它们继续执行："
+    fi
     printf '%s\n' "$UNTRACKED_FILES" | awk '{ print "       ?? " $0 }' >&2
     info "如需清理，请先确认内容：git status --short；确认无用再删除或移出仓库。"
   else
@@ -335,7 +387,10 @@ if [[ "$DEPLOY" -eq 1 ]]; then
 else
   info "推送目标：$ORIGIN -> $ORIGIN_URL"
   info "上游来源：${UPSTREAM_URL}（只读，永不 push）"
-  if [[ "$IF_UPDATED" -eq 1 ]]; then
+  if [[ "$SYNC_ONLY" -eq 1 ]]; then
+    info "运行模式：仅同步模式（--sync-only，fork 生产端），只做 upstream → fork 的 git 同步，永不启动 Docker。"
+    info "更新检测：--if-updated 已隐含（已最新时跳过合并与推送）。"
+  elif [[ "$IF_UPDATED" -eq 1 ]]; then
     info "更新检测：--if-updated（已最新时跳过合并、推送与 Docker 重建）。"
   fi
 fi
@@ -368,17 +423,32 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     print_cmd 2 git fetch "$SYNC_REMOTE"
     print_cmd 3 git merge --no-edit "$SYNC_REF"
     print_cmd 4 git push "$ORIGIN" "$BRANCH"
-    print_cmd 5 bash "$COMPOSE_SCRIPT" up -d --build
+    if [[ "$SYNC_ONLY" -eq 1 ]]; then
+      printf '  5) 跳过 Docker 启动（--sync-only：只做 git 同步，绝不调用 compose.sh）。\n'
+      if [[ "$IF_UPDATED" -eq 1 ]]; then
+        printf '  3a) --if-updated（隐含）：%s 已包含于 HEAD 且 HEAD == %s/%s 时输出「已是最新版本」并退出 0\n' \
+          "$SYNC_REF" "$ORIGIN" "$BRANCH"
+      fi
+      printf '  4a) push 被拒时：fetch %s/%s（最多 3 次）→ 若其为 HEAD 祖先则合并 → 重试一次 push\n' \
+        "$ORIGIN" "$BRANCH"
+      printf '  6) 打印新旧 HEAD，跳过 compose 与 Docker 访问地址提示\n'
+    else
+      print_cmd 5 bash "$COMPOSE_SCRIPT" up -d --build
+    fi
   fi
   printf '\n'
   info "安全约束："
-  info "  - upstream 仅作为完整模式的只读来源，脚本中不存在任何向 upstream 的 push。"
+  info "  - upstream 仅作为完整模式 / 仅同步模式的只读来源，脚本中不存在任何向 upstream 的 push。"
   if [[ "$DEPLOY" -eq 1 ]]; then
     info "  - 部署模式只从 ${SYNC_REF} 快进对齐（不 push），绝不 git merge upstream/main。"
     info "  - 构建失败回滚 HEAD，避免 --if-updated 因 HEAD 已前进而永久跳过重建。"
     if [[ "$AUTO_DEPLOY_MARKER" -eq 1 ]]; then
       info "  - 本次部署模式由仓库根目录的 .deploy 标记文件自动触发（可用 --full 覆盖）。"
     fi
+  elif [[ "$SYNC_ONLY" -eq 1 ]]; then
+    info "  - --sync-only 只做 git 同步：绝不调用 compose.sh，绝不启动 Docker。"
+    info "  - 一旦合并冲突，立即 git merge --abort 并停止，不会 push。"
+    info "  - 忽略仓库根目录的 .deploy 标记文件（缺省模式就是仅同步）。"
   else
     info "  - 只有 fetch + merge + push 全部成功后才会启动 Docker。"
     info "  - 一旦合并冲突，立即 git merge --abort 并停止，不会 push / 启动容器。"
@@ -467,7 +537,11 @@ if [[ "$IF_UPDATED" -eq 1 ]]; then
     fi
     ORIGIN_HEAD="$(git rev-parse "${ORIGIN}/${BRANCH}^{commit}" 2>/dev/null || true)"
     if [[ "$CURRENT_HEAD" == "$ORIGIN_HEAD" ]]; then
-      ok "已是最新版本（${CURRENT_HEAD:0:12}）且本地已推送，跳过合并、推送与 Docker 重建。"
+      if [[ "$SYNC_ONLY" -eq 1 ]]; then
+        ok "已是最新版本（${CURRENT_HEAD:0:12}）：上游无新提交且 fork 已推送，跳过合并与推送（--sync-only，不做 Docker）。"
+      else
+        ok "已是最新版本（${CURRENT_HEAD:0:12}）且本地已推送，跳过合并、推送与 Docker 重建。"
+      fi
       exit 0
     fi
   fi
@@ -536,33 +610,101 @@ else
   ok "合并完成（合并前 HEAD：${PRE_HEAD:0:12}）。"
 fi
 
+# [FORK] --sync-only 的 push 被拒恢复：远端 fork 有新提交（例如另一台机器先推了）时，
+# 先拉取 origin/main，非 HEAD 祖先则合并（冲突立即 abort），然后重试一次 push。
+recover_sync_only_push() {
+  local attempt ok=0
+  for ((attempt=1; attempt<=3; attempt++)); do
+    if GIT_TERMINAL_PROMPT=0 git \
+        -c "http.lowSpeedLimit=${FETCH_LOW_SPEED_LIMIT}" \
+        -c "http.lowSpeedTime=${FETCH_LOW_SPEED_TIME}" \
+        fetch --no-tags "$ORIGIN" \
+          "+refs/heads/${BRANCH}:refs/remotes/${ORIGIN}/${BRANCH}"; then
+      ok=1
+      break
+    fi
+    if ((attempt < 3)); then
+      warn "第 ${attempt}/3 次 fetch ${ORIGIN}/${BRANCH} 失败，${FETCH_RETRY_DELAY} 秒后重试..."
+      sleep "$FETCH_RETRY_DELAY"
+    fi
+  done
+  if [[ "$ok" -ne 1 ]]; then
+    warn "无法从 ${ORIGIN} 拉取最新 ${BRANCH}，放弃 push 恢复。"
+    return 1
+  fi
+
+  local remote_ref="${ORIGIN}/${BRANCH}"
+  if ! git merge-base --is-ancestor "$remote_ref" HEAD; then
+    step "远端 ${remote_ref} 不是当前 HEAD 的祖先，先合并再重试 push..."
+    if ! git merge --no-edit "$remote_ref"; then
+      local conflicts
+      conflicts="$(git diff --name-only --diff-filter=U 2>/dev/null || true)"
+      if [[ -n "$conflicts" ]]; then
+        printf '冲突文件：\n%s\n' "$conflicts" >&2
+      fi
+      if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        git merge --abort 2>/dev/null || true
+      fi
+      warn "合并 ${remote_ref} 失败或存在冲突，已中止合并。请在 Mac 上手工解决冲突后再 push。"
+      return 1
+    fi
+    ok "已合并 ${remote_ref}。"
+  fi
+
+  if git push "$ORIGIN" "$BRANCH"; then
+    return 0
+  fi
+  return 1
+}
+
 # ---- 5. push：仅默认模式推到自己的 fork -----------------------------------
 if [[ "$DEPLOY" -eq 1 ]]; then
   step "跳过 push（部署模式：部署机无 Git 写凭据，不向 ${ORIGIN} 推送）。"
 else
   step "推送 $BRANCH 到 ${ORIGIN}（唯一允许的 push 目标）..."
   if ! git push "$ORIGIN" "$BRANCH"; then
-    die "推送到 $ORIGIN/$BRANCH 失败。本地代码尚未同步到你的 fork，因此不会启动 Docker（避免版本不一致）。请检查权限/网络后重跑本脚本；合并结果已保留在本地。"
+    if [[ "$SYNC_ONLY" -eq 1 ]]; then
+      step "push 被拒绝，尝试 fetch + 合并 ${ORIGIN}/${BRANCH} 后重试一次..."
+      if ! recover_sync_only_push; then
+        die "推送到 $ORIGIN/$BRANCH 失败（已尝试合并 ${ORIGIN}/${BRANCH} 后重试一次）。合并结果仍保留在本地 HEAD=$(git rev-parse --short HEAD 2>/dev/null || printf 'unknown')；请检查网络/凭据或手工解决冲突后重跑。"
+      fi
+      ok "推送完成（重试成功）：$ORIGIN/$BRANCH"
+    else
+      die "推送到 $ORIGIN/$BRANCH 失败。本地代码尚未同步到你的 fork，因此不会启动 Docker（避免版本不一致）。请检查权限/网络后重跑本脚本；合并结果已保留在本地。"
+    fi
+  else
+    ok "推送完成：$ORIGIN/$BRANCH"
   fi
-  ok "推送完成：$ORIGIN/$BRANCH"
 fi
 
 # ---- 6. 通过 compose.sh 启动 Docker；部署模式构建失败立即回滚 HEAD --------
-step "通过 ${COMPOSE_SCRIPT} 启动 Docker（up -d --build）..."
-if ! bash "$COMPOSE_SCRIPT" up -d --build; then
-  if [[ "$DEPLOY" -eq 1 ]]; then
-    warn "Docker 构建/启动失败，回滚 HEAD 到 ${PRE_HEAD:0:12} 以保持与运行中镜像一致。"
-    if git reset --hard "$PRE_HEAD"; then
-      die "Docker 启动失败，HEAD 已回滚到 ${PRE_HEAD:0:12}；下一轮 cron 将自动重试。"
+if [[ "$SYNC_ONLY" -eq 1 ]]; then
+  step "已跳过 Docker 启动（--sync-only：只做 upstream → fork 的 git 同步）。"
+else
+  step "通过 ${COMPOSE_SCRIPT} 启动 Docker（up -d --build）..."
+  if ! bash "$COMPOSE_SCRIPT" up -d --build; then
+    if [[ "$DEPLOY" -eq 1 ]]; then
+      warn "Docker 构建/启动失败，回滚 HEAD 到 ${PRE_HEAD:0:12} 以保持与运行中镜像一致。"
+      if git reset --hard "$PRE_HEAD"; then
+        die "Docker 启动失败，HEAD 已回滚到 ${PRE_HEAD:0:12}；下一轮 cron 将自动重试。"
+      fi
+      die "Docker 启动失败且 HEAD 回滚失败：请手动执行 git reset --hard $PRE_HEAD"
+    else
+      die "Docker 启动失败。代码同步已完成，可稍后手动重试：bash \"$COMPOSE_SCRIPT\" up -d --build"
     fi
-    die "Docker 启动失败且 HEAD 回滚失败：请手动执行 git reset --hard $PRE_HEAD"
-  else
-    die "Docker 启动失败。代码同步已完成，可稍后手动重试：bash \"$COMPOSE_SCRIPT\" up -d --build"
   fi
+  ok "Docker 容器已启动。"
 fi
-ok "Docker 容器已启动。"
 
 # ---- 7. 输出访问方式 + best-effort 上游滞后探测 ----------------------------
+if [[ "$SYNC_ONLY" -eq 1 ]]; then
+  POST_HEAD="$(git rev-parse HEAD 2>/dev/null || printf '')"
+  printf '\n%s[成功]%s 上游同步完成（--sync-only：upstream → fork，未启动 Docker）！\n' "$GREEN" "$RESET"
+  printf '同步前 HEAD：%s\n' "${PRE_HEAD:0:12}"
+  printf '同步后 HEAD：%s\n' "${POST_HEAD:0:12}"
+  exit 0
+fi
+
 ENV_PORT="$(sed -nE 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*([^#[:space:]]+).*/\1/p' \
   "$SCRIPT_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '"' || true)"
 PORT="${ENV_PORT:-3007}"

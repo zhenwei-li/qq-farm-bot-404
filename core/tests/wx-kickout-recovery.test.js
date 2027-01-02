@@ -646,7 +646,10 @@ test('Worker 未真正停机时跳过恢复，不消耗预算反复重排', asyn
     const h = createHarness();
     t.after(h.cleanup);
     h.setRunning(true);
-    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
+    // 事件到达瞬间 workers[id] 尚未删除（stopWorker 正在异步停机），先排程；
+    // 定时器触发时仍运行中才跳过，不消耗每日预算。
+    assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), true);
+    await h.scheduler.run('relogin_1');
     assert.equal(h.issued.length, 0);
     assert.equal(h.started.length, 0);
     assert.equal(h.scheduler.has('relogin_1'), false);

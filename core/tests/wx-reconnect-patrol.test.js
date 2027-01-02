@@ -260,17 +260,24 @@ test('运行中、手动停止、已排程、换码在途、冷却中均跳过�
     const h = createHarness();
     t.after(h.cleanup);
 
-    // 运行中：终端事件与巡检都跳过。
+    // 终端事件瞬间模拟 stopWorker 已发 stop 但 workers 尚未删除：事件先排程；
+    // 巡检越过启动宽限期后因运行中直接跳过；等真正停机后再触发排程，完成自动连回。
     h.setRunning(true);
-    assert.equal(h.service.onTerminalEvent('1', 'disconnect', {}), false);
+    assert.equal(h.service.onTerminalEvent('1', 'disconnect', {}), true);
+    h.nowRef.value += 121_000;
     await h.scheduler.run('wx_patrol_1');
-    assert.equal(h.scheduler.has('relogin_1'), false);
+    assert.equal(h.scheduler.has('relogin_1'), true);
     h.setRunning(false);
+    await h.scheduler.run('relogin_1');
+    assert.equal(h.issued.length, 1);
+    assert.equal(h.started.length, 1);
+    // 跳过冷却期，继续验证后续守卫。
+    h.nowRef.value += 11 * MINUTE;
 
     // 同账号重复断线只保留一个排程。
     assert.equal(h.service.onTerminalEvent('1', 'disconnect', {}), true);
     assert.equal(h.service.onTerminalEvent('1', 'disconnect', {}), true);
-    assert.equal(h.scheduler.setCount.get('relogin_1'), 1);
+    assert.equal(h.scheduler.setCount.get('relogin_1'), 2);
     h.accounts[0].autoStart = false;
     h.service.onManualStop('1');
     assert.equal(h.scheduler.has('relogin_1'), false);
@@ -292,13 +299,13 @@ test('运行中、手动停止、已排程、换码在途、冷却中均跳过�
     const reloginPromise = reloginTask.fn();
     await enteredPromise;
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), true);
-    assert.equal(h.scheduler.setCount.get('relogin_1'), 2);
+    assert.equal(h.scheduler.setCount.get('relogin_1'), 3);
     await h.scheduler.run('wx_patrol_1');
-    assert.equal(h.issued.length, 1);
+    assert.equal(h.issued.length, 2);
     release();
     await reloginPromise;
     assert.equal(h.issued[0].loginBuffer, 'lb1');
-    assert.equal(h.service.getStatus('1').lastReconnectAt, NOW);
+    assert.equal(h.service.getStatus('1').lastReconnectAt, h.nowRef.value);
     assert.equal(h.service.onTerminalEvent('1', 'kickout', {}), false);
     assert.equal(h.logs.some(entry => entry.action === 'auto_relogin_skipped' && entry.extra.cooldownUntil > 0), true);
 });
@@ -447,3 +454,41 @@ test('shutdown 后普通断线不排程，在途任务也不换码或启动 Work
     assert.equal(h.issued.length, 0);
     assert.equal(h.started.length, 0);
 });
+
+// 真实 stopWorker 时序：account_disconnected 事件先到达（workers[id] 仍在），
+// 定时器触发前才真正移除 workers[id]。两条断线路径都必须先排程，再由定时器判断运行状态。
+const REAL_STOP_CASES = [
+    { label: '普通断线', reason: 'disconnect', payload: { source: 'ws_close', wasLoginReady: true } },
+    { label: '心跳超时', reason: 'heartbeat_timeout', payload: { source: 'heartbeat_timeout', wasLoginReady: true } },
+];
+
+for (const item of REAL_STOP_CASES) {
+    test(`${item.label}：事件时运行中、定时器触发时仍运行中 → 跳过且不消耗每日预算`, async t => {
+        const h = createHarness();
+        t.after(h.cleanup);
+        h.setRunning(true);
+        assert.equal(h.service.onTerminalEvent('1', 'disconnect', item.payload), true);
+        assert.equal(h.service.getStatus('1').lastReason, item.reason);
+        assert.equal(h.scheduler.has('relogin_1'), true);
+        await h.scheduler.run('relogin_1');
+        assert.equal(h.issued.length, 0);
+        assert.equal(h.started.length, 0);
+        assert.equal(h.scheduler.has('relogin_1'), false);
+        assert.equal(h.service.getStatus('1').attempts, 0);
+        assert.equal(h.logs.some(entry => entry.action === 'auto_relogin_skipped'), true);
+    });
+
+    test(`${item.label}：事件时运行中、定时器触发前已停机 → 自动连回成功`, async t => {
+        const h = createHarness();
+        t.after(h.cleanup);
+        h.setRunning(true);
+        assert.equal(h.service.onTerminalEvent('1', 'disconnect', item.payload), true);
+        assert.equal(h.service.getStatus('1').lastReason, item.reason);
+        h.setRunning(false);
+        await h.scheduler.run('relogin_1');
+        assert.equal(h.issued.length, 1);
+        assert.equal(h.started.length, 1);
+        assert.equal(h.accounts[0].code, 'new-code-1');
+        assert.equal(h.service.getStatus('1').attempts, 1);
+    });
+}

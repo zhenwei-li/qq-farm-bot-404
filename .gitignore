@@ -76,3 +76,4 @@ auto-update.log
 .auto-update.output.*
 .auto-update.status.*
 auto-update.log.rotate.*
+.deploy-state

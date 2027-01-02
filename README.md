@@ -200,17 +200,32 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 
 ### 自动更新（无人值守）
 
-部署机 Cron 方案：以匿名只读方式定时 `git fetch` 上游 `muyuewang/main`，只有出现新提交时才合并并重建容器；无新提交直接跳过，不会每天无意义重启。全程不需要 GitHub 写权限、不需要 Actions 或 token；你的 fork 不会因此自动同步（如需同步 fork，可在开发机上执行 `./sync-and-start.sh` 默认模式）。
+**架构：fork 单一真源。** 上游 `muyuewang/main` 由本仓库的 GitHub Actions 工作流 `.github/workflows/sync-upstream.yml` 每 30 分钟只读同步到你的 fork `origin/main`（使用内置 `GITHUB_TOKEN`，只 push origin、永不 push upstream）。部署机只跟随 `origin/main`：`auto-update.sh` 调用 `sync-and-start.sh --deploy --if-updated`，匿名只读 `git fetch origin main`，在已跟踪文件干净且无 `origin/main..HEAD` 独有提交时 `git merge --ff-only origin/main`，然后 `compose.sh up -d --build`。部署机全程不需要任何 GitHub 写凭据，也不会直接合并或读取 upstream；若 `compose` 构建失败，脚本会把 HEAD 回滚到构建前版本，保证 HEAD ≡ 运行中镜像版本，下一轮 cron 自动重试（不会因 `--if-updated` 误判「已是最新」而永久卡住）。
 
-先将下面路径 `/mnt/nvme0n1-4/Configs/qq-farm-bot-404` 替换为实际部署目录，否则 cron 会因路径错误而静默失效。然后在 `/etc/crontabs/root` 增加下面一条每 30 分钟执行的 cron，并运行 `/etc/init.d/cron enable && /etc/init.d/cron restart`：
+**一次性开启 GitHub 同步工作流：** 若你的 PAT 没有 workflow scope，推送含 `.github/workflows/sync-upstream.yml` 的提交会返回 403。无需给 PAT 提权，直接在 GitHub 网页打开你的 fork → `Actions` → `New workflow` → 新建 `sync-upstream.yml` 并粘贴仓库中该文件的全部内容，提交到 `main` 即可生效；之后由 Actions 内置 `GITHUB_TOKEN` 自动同步，无需 PAT 权限。
+
+**部署机 cron（路径保持不变）：** 先将下面路径 `/mnt/nvme0n1-4/Configs/qq-farm-bot-404` 替换为实际部署目录，否则 cron 会因路径错误而静默失效。然后在 `/etc/crontabs/root` 增加下面一条每 30 分钟执行的 cron，并运行 `/etc/init.d/cron enable && /etc/init.d/cron restart`：
 
 ```cron
 */30 * * * * bash /mnt/nvme0n1-4/Configs/qq-farm-bot-404/auto-update.sh >/dev/null 2>&1
 ```
 
-`auto-update.sh` 始终使用 `SYNC_SOURCE=upstream --deploy --if-updated`，即只读上游、永不 push，并带并发锁与日志轮转。fetch 只取目标分支、带低速超时与最多 3 次重试（可用 `FETCH_MAX_ATTEMPTS`、`FETCH_RETRY_DELAY` 覆盖），应对家宽/软路由偶发的 SSL EOF；日志实时逐行追加，可直接 `tail -f auto-update.log` 观察进度。本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，二者互斥，不要同时启用。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
+并发锁（symlink + 实例目录 + PID）、日志轮转（超 1MiB 保留尾部 200 行）、弱网 fetch 重试（单分支 + 低速超时 + 最多 3 次重试，可用 `FETCH_MAX_ATTEMPTS`、`FETCH_RETRY_DELAY` 覆盖）、脚本执行前快照与 `.deploy-state` 状态文件均由共用库 `.deploy-common.sh` 提供。日志逐行追加到 `auto-update.log`，可直接 `tail -f auto-update.log` 观察进度；`bash auto-update.sh --status` 只读打印 `.deploy-state`（含 `lastSuccessHead`、`rollbackHead`、`lastAttemptAt`、`lastResult`、`originHead`、`upstreamHead`、`upstreamLagCommits`、`staleMinutes`、`lastError`）。
 
-暂停自动更新可在仓库目录执行 `touch .no-auto-update`，恢复时删除该文件；日志追加到 `auto-update.log`。需要回滚时，按日志中的旧 HEAD 执行 `git reset --hard <旧HEAD> && bash ./compose.sh up -d --build`（会丢弃该提交后的本地代码修改，请先备份）。
+**常用运维命令：**
+
+```bash
+bash auto-update.sh --status                 # 查看最近一次更新结果与上下游版本
+bash auto-update.sh --bootstrap              # 一次性对齐已分叉的旧部署机到 origin/main 并重建
+bash auto-update.sh --rollback <旧HEAD>      # 回滚到指定提交并重建容器
+touch .no-auto-update                        # 暂停无参自动更新（优先于锁与日志，安静退出 0）；删除即恢复
+```
+
+`--bootstrap` 仅在工作区已跟踪文件干净、分支为 `main`、且本地不存在 `origin/main..HEAD` 独有提交时执行 `git reset --hard origin/main` 并重建容器；它不会丢弃本地独有提交，若有未备份的本地改动请先手动处理。回滚也可用 `.deploy-state` 中的 `rollbackHead`（上次更新前的 HEAD）。以上命令会丢弃目标提交之后的本地代码修改，请先确认无需保留。
+
+**落后上游告警与冲突 runbook：** 自动更新完成后会 best-effort 只读探测 `upstream/main` 是否包含于 `origin/main`（可用 `UPSTREAM_PROBE_ENABLED=0` 关闭，`UPSTREAM_STALE_WARN_MINUTES=60` 控制长期滞后升级阈值）。若 fork 落后，日志与 `.deploy-state` 会输出 `[警告] fork 落后上游 N 个提交（不会自动合并，请同步 fork）`，但部署机绝不自动合并 upstream。若 GitHub Actions 合并上游时发生冲突，该次 run 会打印冲突文件、`::warning::` 并执行 `git merge --abort`，不 push、不 force；处理方式为：在开发机把 fork 的 `main` 同步到上游最新（解决冲突或重置到 `upstream/main` 后 `git push origin main`），确认 Actions 同步成功后部署机下一轮 cron 会自动跟进。
+
+本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，**二者互斥，不要同时启用**。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
 
 ### 面板内更新（可选）
 

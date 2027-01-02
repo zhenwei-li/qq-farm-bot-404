@@ -917,10 +917,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
             safeAccountLog('auto_relogin_skipped', '账号已手动停止，跳过自动连回', key, account.name || '', { reason });
             return null;
         }
-        if (isAccountRunningForRecovery(key)) {
-            safeAccountLog('auto_relogin_skipped', '账号仍在运行，已跳过本次自动连回', key, account.name || '', { reason });
-            return null;
-        }
+        // 注意：不允许在排程入口按 isAccountRunningForRecovery 直接跳过。
+        // worker-manager 在 account_disconnected 时会先 stopWorker（约 1 秒后才从 workers 移除）
+        // 再同步触发终端事件，此刻 workers[id] 仍为真；若在此处拦截会彻底漏掉本次自动连回。
+        // 运行中判断只保留在定时器回调与离线巡检入口，确保真正停机后才消耗预算换码。
         // 换码请求在途或同账号已排程时不重复排程；pending/scheduler 守卫无法覆盖 timer 回调已启动的阶段。
         if (codeRefreshInFlight.has(key)) return { active: true };
         if (pending.has(key) && typeof scheduler.has === 'function' && scheduler.has(reloginTaskName(key))) {

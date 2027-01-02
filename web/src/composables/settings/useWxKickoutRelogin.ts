@@ -38,11 +38,12 @@ export interface WxKickoutReloginStatus {
 const DEFAULT_CONFIG: WxKickoutReloginConfig = {
   enabled: true,
   delayMinutes: 0,
-  dailyLimit: 5,
+  // [FORK] 与 core 默认值保持一致：每日上限 10、冷却 5 分钟、巡检 20 分钟。
+  dailyLimit: 10,
   validUntil: '',
   reconnectOnDisconnect: true,
   patrolIntervalMinutes: 20,
-  cooldownMinutes: 10,
+  cooldownMinutes: 5,
 }
 
 const DEFAULT_STATUS: WxKickoutReloginStatus = {
@@ -59,7 +60,7 @@ const DEFAULT_STATUS: WxKickoutReloginStatus = {
   reconnectOnDisconnect: true,
   patrolEnabled: false,
   patrolIntervalMinutes: 20,
-  cooldownMinutes: 10,
+  cooldownMinutes: 5,
   cooldownUntil: 0,
   lastReason: '',
   lastReconnectAt: 0,

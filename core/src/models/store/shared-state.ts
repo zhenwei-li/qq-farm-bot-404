@@ -77,11 +77,13 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     wxKickoutRelogin: {
         enabled: true,
         delayMinutes: 0,
-        dailyLimit: 5,
+        // [FORK] 每日上限 5→10、冷却 10→5 分钟：配合网络类 10–15 分钟封顶，
+        // 让家里网络抖动能在一小时内自愈，而不是被 3 小时退避拖到第二天。
+        dailyLimit: 10,
         validUntil: '',
         reconnectOnDisconnect: true,
         patrolIntervalMinutes: 20,
-        cooldownMinutes: 10,
+        cooldownMinutes: 5,
     },
 };
 

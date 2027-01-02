@@ -339,17 +339,27 @@ export interface UIConfig {
 
 export interface WxKickoutReloginConfig {
   enabled: boolean;
-  /** 0 = 使用 5min → 30min → 1h → 3h 的递增退避。 */
+  /**
+   * 0 = 使用退避策略：被踢 / ws_400 走 5min → 30min → 1h → 3h 的递增退避；
+   * [FORK] 网络类来源（disconnect / heartbeat_timeout / patrol）固定封顶在 10–15 分钟。
+   * 大于 0 且处于 validUntil 有效期内时，自定义延迟永远优先（单位：分钟，上限 4320）。
+   */
   delayMinutes: number;
-  /** 每日自动连回上限；0 = 不限次数，同时取消连续失败熔断。 */
+  /** 每日自动连回上限（默认 10，上限 999）；0 = 不限次数，但连续失败 3 次熔断仍然生效。 */
   dailyLimit: number;
-  /** 自定义延迟的绝对有效期 ISO 时间；空串 = 一直生效。 */
+  /** 自定义延迟的绝对有效期 ISO 时间（必须带时区）；空串 = 一直生效。 */
   validUntil: string;
-  /** 普通断线（heartbeat_timeout / ws_close 等）是否也自动换码重连。 */
+  /**
+   * 普通断线（heartbeat_timeout / ws_close 等）是否也自动换码重连；
+   * timeout 类兜底路径不受该开关限制，避免 worker 停机后无人排程。
+   */
   reconnectOnDisconnect: boolean;
-  /** 兜底巡检周期（分钟）；0 = 关闭巡检。 */
+  /** 兜底巡检周期（分钟，默认 20，上限 1440）；0 = 关闭巡检。 */
   patrolIntervalMinutes: number;
-  /** 两次成功自动连回之间的冷却时间（分钟）；0 = 不冷却。 */
+  /**
+   * 两次成功自动连回之间的冷却时间（分钟，默认 5，上限 240）；0 = 不冷却。
+   * [FORK] 冷却期命中不再丢弃排程：自动顺延到冷却结束（或常规延迟，取较晚者）后重试。
+   */
   cooldownMinutes: number;
 }
 

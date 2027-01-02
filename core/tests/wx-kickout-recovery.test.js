@@ -199,7 +199,7 @@ test('配置归一化、递增退避、有效期与每日预算', () => {
     assert.equal(cfg.enabled, true);
     assert.equal(cfg.delayMinutes, 4320);
     assert.equal(cfg.dailyLimit, 0);
-    assert.equal(normalizeWxKickoutRelogin({ dailyLimit: 'bad' }).dailyLimit, 5);
+    assert.equal(normalizeWxKickoutRelogin({ dailyLimit: 'bad' }).dailyLimit, 10);
     assert.deepEqual([
         resolveKickoutDelayMs(DEFAULT_WX_KICKOUT_RELOGIN, 0),
         resolveKickoutDelayMs(DEFAULT_WX_KICKOUT_RELOGIN, 1),
@@ -216,7 +216,7 @@ test('配置归一化、递增退避、有效期与每日预算', () => {
     assert.equal(resolveKickoutDelayMs(custom, 0, NOW), 17 * MINUTE);
     assert.equal(isCustomDelayActive(custom, NOW + 61 * MINUTE), false);
     assert.equal(isCustomDelayActive({ delayMinutes: 17, validUntil: '2026-11-27T12:00' }, NOW), false);
-    assert.equal(isReloginBudgetExhausted(DEFAULT_WX_KICKOUT_RELOGIN, { attempts: 5, failures: 0 }), true);
+    assert.equal(isReloginBudgetExhausted(DEFAULT_WX_KICKOUT_RELOGIN, { attempts: 10, failures: 0 }), true);
     assert.equal(isReloginBudgetExhausted(DEFAULT_WX_KICKOUT_RELOGIN, { attempts: 0, failures: 3 }), true);
     // dailyLimit=0 只是不限次数，连续失败熔断仍是安全底线。
     assert.equal(isReloginBudgetExhausted(normalizeWxKickoutRelogin({ dailyLimit: 0 }), { attempts: 99, failures: 0 }), false);
@@ -488,10 +488,10 @@ test('并发换码只执行一次；服务端返回旧 Code 时绝不重放', as
 test('被踢、WS 400、心跳超时与普通断线触发；非微信、未登录、手动停止、开关关闭、无凭据或阻断都不排程', async t => {
     const h = createHarness();
     t.after(h.cleanup);
-    // 心跳超时是上游区分的静默失拍停机：5 分钟退避 + “心跳超时断线”文案，
+    // 心跳超时是上游区分的静默失拍停机：fork 归入网络类（10–15 分钟封顶）+ “心跳超时断线”文案，
     // 与 canAutoRelogin / worker 的 autoReloginCapable 门控一致，不受 reconnectOnDisconnect 限制。
     assert.equal(h.service.onTerminalEvent('1', 'disconnect', { source: 'heartbeat_timeout' }), true);
-    assert.equal(h.scheduler.getDelay('relogin_1'), 5 * MINUTE);
+    assert.equal(h.scheduler.getDelay('relogin_1'), 10 * MINUTE);
     assert.equal(h.service.getStatus('1').lastReason, 'heartbeat_timeout');
     assert.equal(
         h.logs.some(entry => entry.action === 'kickout_relogin_scheduled' && entry.msg.includes('心跳超时断线')),

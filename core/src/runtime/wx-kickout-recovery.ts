@@ -624,6 +624,16 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         return minutes >= 60 ? `${Math.round((minutes / 60) * 10) / 10} 小时` : `${minutes} 分钟`;
     }
 
+    /** [FORK] 本地时间 HH:mm，用于在日志里给出「预计连回时刻」，便于核对排程是否生效。 */
+    function formatClockTime(timestamp: number): string {
+        const at = Number(timestamp);
+        if (!Number.isFinite(at) || at <= 0) return '--:--';
+        const date = new Date(at);
+        const hh = String(date.getHours()).padStart(2, '0');
+        const mm = String(date.getMinutes()).padStart(2, '0');
+        return `${hh}:${mm}`;
+    }
+
     /**
      * 应用宝2掉线/启动前换 Code：
      * 1. 先直接用保存的 loginBuffer 走新原生协议，账号名下发 accountId（零 OAuth 调用）；
@@ -903,6 +913,10 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         recovery?: { date: string; attempts: number; failures: number };
         delayMs?: number;
         custom?: boolean;
+        // [FORK] 冷却期命中时不再丢弃排程：顺延到冷却结束后重试，并记录顺延原因供日志/状态使用。
+        deferredByCooldown?: boolean;
+        cooldownUntil?: number;
+        scheduledAt?: number;
     }
 
     /** 所有自动连回入口共用的守卫，避免手动停止/运行中/冷却/预算外账号被拉起。 */
@@ -951,10 +965,25 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
             return null;
         }
         if (isInCooldown(key, cfg)) {
-            safeAccountLog('auto_relogin_skipped', '自动连回处于冷却期，已跳过本次排程', key, account.name || '', {
-                reason, cooldownUntil: cooldownUntilOf(key, cfg),
+            // [FORK] 冷却期命中不再丢弃本次排程：顺延到「冷却结束」与「常规延迟」中较晚的时刻再连回。
+            // 丢弃排程会导致 worker 已停机却没有任何后续连回（例如心跳超时被静默吞掉）。
+            const cooldownUntil = cooldownUntilOf(key, cfg);
+            const baseDelay = resolveKickoutDelayMs(cfg, recovery.attempts, now(), { source: reason, random });
+            const remain = Math.max(0, cooldownUntil - now());
+            const delayMs = Math.max(remain, baseDelay);
+            safeAccountLog('auto_relogin_deferred', '自动连回处于冷却期，已延后至冷却结束后重试（不会丢弃本次排程）', key, account.name || '', {
+                reason, delayMs, cooldownUntil, attempts: recovery.attempts,
             });
-            return null;
+            return {
+                cfg,
+                account,
+                record,
+                recovery,
+                delayMs,
+                custom: isCustomDelayActive(cfg, now()),
+                deferredByCooldown: true,
+                cooldownUntil,
+            };
         }
         return {
             cfg,
@@ -971,7 +1000,7 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
         const guard = checkReconnectGuards(key, reason, details);
         if (!guard) return false;
         if (guard.active) return true;
-        const { cfg, account, recovery, delayMs, custom } = guard;
+        const { cfg, account, recovery, delayMs, custom, deferredByCooldown, cooldownUntil } = guard;
         const expectedGeneration = generation(key);
         const stillCurrent = () => isCurrent(key, expectedGeneration);
         const epoch = reloginEpoch;
@@ -1004,11 +1033,22 @@ function createWxKickoutRecoveryService(deps: RecoveryDeps) {
                     ? '兜底巡检'
                     : '被踢下线或登录态失效';
         const attempt = (recovery?.attempts || 0) + 1;
-        safeAccountLog('kickout_relogin_scheduled', `${triggerLabel}，${delayText}后自动连回（今日第 ${attempt} 次）`, key, account?.name || '', {
-            reason, delayMs, attempt, custom,
-        });
-        safeLog('系统', `账号 ${account?.name || key} ${delayText}后自动尝试连回`, {
-            accountId: key, accountName: account?.name || '', reason, delayMs, attempt,
+        // [FORK] 记录预计连回时刻（本地时间 HH:mm），便于在日志里核对排程是否真的生效。
+        const scheduledAt = now() + (Number(delayMs) || 0);
+        const scheduleExtra: any = { reason, delayMs, attempt, custom, scheduledAt };
+        if (deferredByCooldown) {
+            scheduleExtra.deferredByCooldown = true;
+            scheduleExtra.cooldownUntil = cooldownUntil;
+        }
+        safeAccountLog(
+            'kickout_relogin_scheduled',
+            `${triggerLabel}，${delayText}后自动连回（今日第 ${attempt} 次，预计 ${formatClockTime(scheduledAt)}）`,
+            key,
+            account?.name || '',
+            scheduleExtra,
+        );
+        safeLog('系统', `账号 ${account?.name || key} ${delayText}后自动尝试连回（预计 ${formatClockTime(scheduledAt)}）`, {
+            accountId: key, accountName: account?.name || '', reason, delayMs, attempt, scheduledAt,
         });
         return true;
     }

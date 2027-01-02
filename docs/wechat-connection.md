@@ -54,6 +54,18 @@
 - 恢复预算、失败计数、上次连回时间与原因只保存在内存，进程重启会清零；重新开启不会补回被取消的排程。systemd 部署应通过 unit 的 `ExecStartPre` 在启动前构建核心 TS，避免重启后加载旧的 `core/dist`；手动部署使用 `pnpm -C core test` 等先构建的入口。
 - 恢复排程、成功、失败、熔断、巡检和冷却状态通过账号日志及 `/api/settings/wx-reconnect/status` 展示；响应和日志不包含 Code、Token 或 `loginBuffer` 原文。
 
+<!-- [FORK] 2027-01 网络类掉线封顶 + 冷却期顺延（替代上文关于默认冷却/首次延迟的描述） -->
+### [FORK] 2027-01 网络类掉线 10–15 分钟封顶与冷却期顺延
+
+上文「`cooldownMinutes` 默认 10 分钟」「仅在首次使用 10–15 分钟保守延迟、之后沿用递增退避」的描述，已由下面三条 fork 规则替代（`resolveKickoutDelayMs` / `DEFAULT_WX_KICKOUT_RELOGIN`）：
+
+- **网络类掉线封顶 10–15 分钟**：`source ∈ {disconnect, heartbeat_timeout, patrol}` 时，延迟 = `clamp(kickoutBackoffMs(index), 10min, 14min) + random(0, 60s)`，并二次封顶到 15 分钟。也就是第 1 次 10–11 分钟、第 2 次起 14–15 分钟，**不再**随 `attemptIndex` 累积跳到 30 / 60 / 180 分钟。
+- **被踢 / `ws_400` 不变**：`kickout`、`ws_400` 与无 source 的路径继续原样返回 `kickoutBackoffMs(index)`，即 5 / 30 / 60 / 180 分钟递增退避（`BACKOFF_STEPS_MS` 未改动）。
+- **冷却期命中不再丢排程**：`checkReconnectGuards` 的冷却分支不再返回 `null` 丢弃本次排程，而是取 `delayMs = max(cooldownUntil - now, 常规延迟)` 继续排程，并记录 `auto_relogin_deferred`（日志文案「自动连回处于冷却期，已延后至冷却结束后重试（不会丢弃本次排程）」）。此前心跳超时断线恰好落在冷却期时会静默丢失排程，Worker 已停机却无人连回；现在最晚 15 分钟即可自愈。
+- **默认值**：`dailyLimit 5 → 10`、`cooldownMinutes 10 → 5`，`patrolIntervalMinutes` 保持 20。老配置里显式保存的值不迁移（只有缺字段才回落新默认），`normalizeWxKickoutRelogin` 的钳制上限不变。
+- **上游硬底线一概不动**：连续失败 3 次熔断（`MAX_CONSECUTIVE_FAILURES`）、`isReloginBudgetExhausted`、以及预算/熔断判断排在冷却判断之前（即熔断后即使仍在冷却期也直接 `auto_relogin_blocked` 不排程）；`isCustomDelayActive` 生效时自定义 `delayMinutes` 永远优先，不受网络类封顶影响。
+- 排程日志 `kickout_relogin_scheduled` 追加预计连回时刻（本地 `HH:mm`，例：`心跳超时断线，15 分钟后自动连回（今日第 5 次，预计 20:33）`），extra 增加 `scheduledAt`，冷却顺延时再加 `deferredByCooldown` 与 `cooldownUntil`。
+
 ## 2026-11-02 双端分别更新
 
 QQ 抓包确认 `1.16.1.6_20261028`、TSDK `v3.9.0.1793452320`。微信启动后下载第 78 版官方包，配置资源明确为 `version=1.16.1.6`、`proto=20261028`，微信 WeChatAppEx 小程序界面也显示 `1.16.1.6`；微信默认版本单独更新为 `1.16.1.6_20261028`。

@@ -204,6 +204,30 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 
 **一次性开启 GitHub 同步工作流：** 若你的 PAT 没有 workflow scope，推送含 `.github/workflows/sync-upstream.yml` 的提交会返回 403。无需给 PAT 提权，直接在 GitHub 网页打开你的 fork → `Actions` → `New workflow` → 新建 `sync-upstream.yml` 并粘贴仓库中该文件的全部内容，提交到 `main` 即可生效；之后由 Actions 内置 `GITHUB_TOKEN` 自动同步，无需 PAT 权限。
 
+<!-- [FORK] 两段式定时链路（Mac launchd 同步上游 → fork；部署机 cron 拉 fork） -->
+**两段式定时链路（fork 版）：** 上游 → fork 与 fork → 部署机由两段彼此独立、职责单一的任务完成，任一段失败都不影响另一段。
+
+| 段 | 运行位置 | 触发方式 | 做什么 |
+| --- | --- | --- | --- |
+| ① 上游 → fork | 你的 Mac | launchd `StartInterval=1800`（每 30 分钟，`RunAtLoad`） | `sync-upstream-mac.sh run` → `sync-and-start.sh --sync-only`：`git fetch upstream` → `git merge --no-edit upstream/main` → `git push origin main`，**只做 git，永不启动 Docker** |
+| ② fork → 部署机 | 部署机（iStoreOS / OpenWrt） | `crontab` 每 30 分钟 | `auto-update.sh` → `sync-and-start.sh --deploy --if-updated`：匿名只读 `fetch origin main` → `merge --ff-only` → `compose.sh up -d --build` |
+
+**Mac 端一次性配置（launchd）：**
+
+```bash
+bash sync-upstream-mac.sh install   # 校验环境 → 预检 push 凭据 → 渲染 plist → launchctl bootstrap 加载
+bash sync-upstream-mac.sh status    # 只读诊断：plist / 是否已加载 / .upstream-sync-state / 日志尾部
+bash sync-upstream-mac.sh logs 100  # 查看 upstream-sync.log 末尾 100 行
+bash sync-upstream-mac.sh run       # 立即手动同步一次（与定时任务共用同一把锁，互不并发）
+bash sync-upstream-mac.sh uninstall # 卸载 LaunchAgent；加 --purge 同时删除日志与状态文件
+```
+
+- 安装产物：`~/Library/LaunchAgents/com.qq-farm-bot-404.sync-upstream.plist`（`RunAtLoad`、`ProcessType=Background`、`LowPriorityIO`、`StartInterval=1800`，可用 `SYNC_INTERVAL_SECONDS` 覆盖，最小 60 秒）。脚本 bash 3.2 兼容，不依赖 jq / docker，`--sync-only` 分支在算法上绝不调用 `compose.sh`。
+- launchd 下 git 无法交互输入密码：`install` 会先用 `git push --dry-run origin main` 预检并只告警；请先在终端手工执行一次 `git push origin main`（钥匙串 / Token）保存凭据。
+- 运行产物（均已在 `.gitignore` 中忽略、不提交）：`upstream-sync.log`（逐行同步日志）、`.upstream-sync-state`（`lastAttemptAt` / `lastSuccessAt` / `lastResult` / `lastError` / `upstreamHead` / `head` / `pushed`）、`upstream-sync.launchd.log`（launchd 标准输出）。
+- **冲突 runbook：** `--sync-only` 合并冲突时会列出冲突文件、执行 `git merge --abort` 并以退出码 1 结束，`upstream-sync.log` 与 `.upstream-sync-state` 会记录 `lastResult=failed`，仓库不会留下半合并状态。处理方式：在 Mac 的仓库目录手工 `git fetch upstream && git merge upstream/main`，解决冲突并提交后 `git push origin main`，下一轮 launchd 触发会自动恢复正常（无需重装，也不会重复报错）。
+- 关于 `.github/workflows/sync-upstream.yml`：仓库本地保留了这份 GitHub Actions 工作流作为**可选替代方案**（若你想在云端同步、不依赖 Mac 开机，可在 GitHub 网页 `Actions → New workflow` 粘贴使用）。由于 PAT 可能没有 `workflow` scope，该文件已加入 `.gitignore`、**不随 fork 推送**；使用 Mac launchd 方案时不需要它。
+
 **部署机 cron（路径保持不变）：** 先将下面路径 `/mnt/nvme0n1-4/Configs/qq-farm-bot-404` 替换为实际部署目录，否则 cron 会因路径错误而静默失效。然后在 `/etc/crontabs/root` 增加下面一条每 30 分钟执行的 cron，并运行 `/etc/init.d/cron enable && /etc/init.d/cron restart`：
 
 ```cron
@@ -223,9 +247,32 @@ touch .no-auto-update                        # 暂停无参自动更新（优先
 
 `--bootstrap` 仅在工作区已跟踪文件干净、分支为 `main`、且本地不存在 `origin/main..HEAD` 独有提交时执行 `git reset --hard origin/main` 并重建容器；它不会丢弃本地独有提交，若有未备份的本地改动请先手动处理。回滚也可用 `.deploy-state` 中的 `rollbackHead`（上次更新前的 HEAD）。以上命令会丢弃目标提交之后的本地代码修改，请先确认无需保留。
 
+<!-- [FORK] 部署机 crontab 自查与修正（--doctor，只读） -->
+**crontab 写错会静默不执行：** 分钟字段只能是 `*/30`、`30`、`*` 这类写法；写成 `*/30*` 或字段数不是 5 段时，cron 既不报错也不执行，表现就是「自动更新好像没跑」。用只读诊断自查（**不会**改写 crontab 或任何系统文件）：
+
+```bash
+bash auto-update.sh --doctor   # 打印 .deploy-state、日志尾部、当前 HEAD，并逐行校验含 auto-update.sh 的 cron 行
+```
+
+若 `--doctor` 报字段数或分钟字段非法，按下面正确写法修正（把 `/mnt/nvme0n1-4/Configs/qq-farm-bot-404` 换成实际部署目录）：
+
+```cron
+*/30 * * * * bash /mnt/nvme0n1-4/Configs/qq-farm-bot-404/auto-update.sh >/dev/null 2>&1
+```
+
+正常运行时若发现 `.deploy-state` 的 `lastAttemptAt` 距现在超过 90 分钟（或从未记录过），`auto-update.log` 会追加一条**非阻断**告警并提示先跑 `--doctor`；该检查在 busybox `date` 不支持 `-d` 时自动降级为只读提示，绝不会让主流程失败。
+
 **落后上游告警与冲突 runbook：** 自动更新完成后会 best-effort 只读探测 `upstream/main` 是否包含于 `origin/main`（可用 `UPSTREAM_PROBE_ENABLED=0` 关闭，`UPSTREAM_STALE_WARN_MINUTES=60` 控制长期滞后升级阈值）。若 fork 落后，日志与 `.deploy-state` 会输出 `[警告] fork 落后上游 N 个提交（不会自动合并，请同步 fork）`，但部署机绝不自动合并 upstream。若 GitHub Actions 合并上游时发生冲突，该次 run 会打印冲突文件、`::warning::` 并执行 `git merge --abort`，不 push、不 force；处理方式为：在开发机把 fork 的 `main` 同步到上游最新（解决冲突或重置到 `upstream/main` 后 `git push origin main`），确认 Actions 同步成功后部署机下一轮 cron 会自动跟进。
 
 本方案与仓库已有的 `tools/updater`（systemd + 面板一键更新）面向同一工作区与容器，**二者互斥，不要同时启用**。容器重建会短暂中断服务；微信若使用不支持长凭据自动刷新的渠道或长凭据已过期，更新后仍需重新扫码（已绑定可刷新长凭据的账号会按 `wx-credentials` 自动换全新 Code 恢复）。
+
+<!-- [FORK] 微信自动连回策略（新默认值 + 网络类掉线 15 分钟封顶 + 冷却期不再丢排程） -->
+**微信自动连回默认值（fork 版）：** `dailyLimit=10`（每日最多 10 次自动连回）、`cooldownMinutes=5`（两次成功连回之间冷却 5 分钟）、`patrolIntervalMinutes=20`（兜底巡检每 20 分钟）。老配置里已显式保存的值原样保留，只有缺字段时才回落这些默认值。
+
+- **网络类掉线（`disconnect` / `heartbeat_timeout` / `patrol`）延迟封顶 10–15 分钟**：第 1 次 10–11 分钟，第 2 次起 14–15 分钟，不再随重试次数跳到 30 / 60 / 180 分钟；被踢（`kickout`）与 `ws_400` 仍沿用上游 5 / 30 / 60 / 180 分钟递增退避。
+- **冷却期命中不再丢排程**：以前「冷却期内触发」会直接丢弃本次排程（配合 3 小时退避，心跳超时断线可能一整天都连不回去）；现在改为顺延到「冷却剩余」与「常规延迟」中较晚的那一刻，日志记 `auto_relogin_deferred`（含 `delayMs`、`cooldownUntil`、`attempts`），`kickout_relogin_scheduled` 还会给出预计连回时刻（`预计 HH:mm`）。
+- **上游硬底线不变**：连续失败 3 次熔断、每日上限用完即停、`delayMinutes` 自定义延迟（有效期内永远优先，不受网络类封顶影响）等规则一律保留，且预算/熔断判断仍排在冷却判断之前。
+- 细节见 [docs/wechat-connection.md](docs/wechat-connection.md)。
 
 ### 面板内更新（可选）
 
